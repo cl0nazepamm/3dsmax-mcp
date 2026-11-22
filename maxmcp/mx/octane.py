@@ -58,6 +58,7 @@ def send(
     reference: Optional[bool] = None,
     include_children: bool = True,
     include_lights: Optional[bool] = None,
+    close_ipr: bool = True,
     link: Any = None,
     overwrite: bool = False,
     url: Optional[str] = None,
@@ -91,6 +92,7 @@ def send(
         reference=reference,
         include_children=include_children,
         include_lights=include_lights,
+        close_ipr=close_ipr,
         link=link,
         overwrite=overwrite,
         url=url,
@@ -103,9 +105,10 @@ def sync(
     apply: bool = False,
     *,
     remove: bool = False,
+    close_ipr: bool = True,
 ) -> dict[str, Any]:
     """OCS links only: preview (apply=False) or apply Max changes into Octane, reporting conflicts."""
-    return call("octane_sync", link=link, apply=apply, remove=remove)
+    return call("octane_sync", link=link, apply=apply, remove=remove, close_ipr=close_ipr)
 
 
 def compare(

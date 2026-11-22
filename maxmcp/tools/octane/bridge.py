@@ -208,6 +208,7 @@ def octane_send(
     reference: Optional[bool] = None,
     include_children: bool = True,
     include_lights: Optional[bool] = None,
+    close_ipr: bool = True,
     link: Optional[Union[dict, str]] = None,
     overwrite: bool = False,
     url: Optional[str] = None,
@@ -328,6 +329,13 @@ def octane_send(
             }
 
     # Export from 3ds Max.
+    # For OCS -> Studio: pause Studio before touching Max's Octane IPR so both Octanes
+    # never contend for the GPU, and pause + close Max's IPR after dumping (close_ipr=True).
+    if m == "ocs" and t == "studio":
+        try:
+            studio_mod.Studio(endpoint or studio_mod.DEFAULT_URL).lua("pcall(octane.render.pause)", timeout=10)
+        except studio_mod.StudioError:
+            pass
     try:
         if m == "orbx":
             exp = maxside.export_orbx(
@@ -342,7 +350,14 @@ def octane_send(
                 include_lights=include_lights,
             )
         else:
-            exp = maxside.export_ocs(client, path=path, frames=frames, overwrite=overwrite)
+            exp = maxside.export_ocs(
+                client,
+                path=path,
+                frames=frames,
+                overwrite=overwrite,
+                pause_render=True,
+                close_ipr=bool(close_ipr),
+            )
     except maxside.MaxOctaneError as exc:
         return {"status": "error", "error": str(exc)}
 
@@ -480,6 +495,8 @@ def octane_send(
         "bytes": int(exp.get("bytes") or 0),
         "seconds": float(exp.get("seconds") or 0.0),
         "baked": bool(exp.get("baked", False)),
+        "paused_max": exp.get("paused_max"),
+        "ipr_closed": exp.get("ipr_closed"),
         "exported_node_count": exp.get("exported_node_count"),
         "exported_nodes": exp.get("exported_nodes"),
     }
@@ -786,6 +803,7 @@ def octane_sync(
     link: Union[dict, str],
     apply: bool = False,
     remove: bool = False,
+    close_ipr: bool = True,
 ) -> dict[str, Any]:
     """Preview (apply=False) or apply (apply=True) Max changes into Octane (OCS links only).
 
@@ -820,10 +838,15 @@ def octane_sync(
     endpoint = link_data.get("url") or studio_mod.DEFAULT_URL
     h_queue = link_data.get("queue") or headless_mod.QUEUE
 
-    # 1. Fresh OCS export from Max (into the link's export folder)
+    # 1. Fresh OCS export from Max (pause Studio first and pause/close Max IPR to avoid dual-GPU load)
+    if t == "studio":
+        try:
+            studio_mod.Studio(endpoint).lua("pcall(octane.render.pause)", timeout=10)
+        except studio_mod.StudioError:
+            pass
     export_dir = os.path.dirname(os.path.abspath(str(link_data.get("export_path") or base_ocs)))
     try:
-        fresh = maxside.export_ocs(client, path=export_dir, overwrite=False)
+        fresh = maxside.export_ocs(client, path=export_dir, overwrite=False, pause_render=True, close_ipr=bool(close_ipr))
     except maxside.MaxOctaneError as exc:
         return {"status": "error", "error": str(exc)}
     fresh_path = str(fresh["path"])

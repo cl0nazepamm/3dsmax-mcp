@@ -756,6 +756,23 @@ result = str(rt.execute({_SAMPLE_MS!r}))
     }
 
 
+def close_octane_ipr(client: Any, settle_s: float = 0.5) -> bool:
+    """Close Max's Octane IPR viewport and pump Max's message loop so VRAM is released."""
+    code = r"""
+try:
+    was_open = int(rt.OctaneMaxFPI.ViewportGetWindowState()) == 1
+    if was_open:
+        rt.OctaneMaxFPI.ViewportSetWindowState(0)
+    result = was_open
+except Exception:
+    result = False
+"""
+    was_open = bool(_run_max_python(client, code, timeout=15.0))
+    if was_open and settle_s > 0:
+        client.pause(settle_s)
+    return was_open
+
+
 def export_ocs(
     client: Any,
     path: Optional[str] = None,
@@ -763,11 +780,15 @@ def export_ocs(
     include_defaults: bool = False,
     camera: Optional[str] = None,
     overwrite: bool = False,
+    pause_render: bool = True,
+    close_ipr: bool = True,
     timeout: float = 600.0,
 ) -> dict[str, Any]:
     """Export Octane's live scene graph inside 3ds Max to .ocs via PowerOCS (octane.dll).
 
-    Requires the Octane viewport in 3ds Max to be rendering so Octane holds scene geometry.
+    Requires the Octane viewport in 3ds Max to hold scene geometry. By default pauses
+    Max's Octane render before dumping and closes Max's Octane IPR afterwards (pumping
+    Max's message loop) so VRAM is freed before Studio loads the .ocs.
     When `frames` spans 2+ frames, samples Max and bakes animation into a copy.
     """
     info = get_scene_info(client)
@@ -778,6 +799,7 @@ import ctypes, os, time
 
 path = {out_path!r}
 include_defaults = {bool(include_defaults)!r}
+pause_render = {bool(pause_render)!r}
 
 _EXPORTS = {{
     "isValid": (b"?isValid@ApiProjectManager@Octane@@SA_NXZ", ctypes.c_bool),
@@ -815,6 +837,16 @@ if missing:
 if not fns["isValid"]():
     raise RuntimeError("Octane has no live project loaded in 3ds Max.")
 
+paused_max = False
+if pause_render:
+    p_addr = k32.GetProcAddress(handle, b"?pauseRendering@ApiRenderEngine@Octane@@SAXXZ")
+    if p_addr:
+        try:
+            ctypes.WINFUNCTYPE(None)(p_addr)()
+            paused_max = True
+        except Exception:
+            pass
+
 os.makedirs(os.path.dirname(path), exist_ok=True)
 if os.path.exists(path):
     os.remove(path)
@@ -836,9 +868,16 @@ result = {{
     "octane_dll": dll,
     "octane_version": ver,
     "returned": bool(returned),
+    "paused_max": paused_max,
 }}
 """
     raw = dict(_run_max_python(client, code, timeout=timeout))
+    ipr_closed = False
+    if close_ipr:
+        try:
+            ipr_closed = close_octane_ipr(client, settle_s=0.5)
+        except Exception:
+            pass
     audit = ocs_mod.audit(out_path)
     if audit["geometry"]["group_connected"] == 0:
         raise MaxOctaneError(
@@ -890,6 +929,8 @@ result = {{
         "baked": baked,
         "bytes": os.path.getsize(final_path),
         "seconds": raw["seconds"],
+        "paused_max": bool(raw.get("paused_max", False)),
+        "ipr_closed": ipr_closed,
         "audit": audit,
         "bake_report": bake_report,
         "fps": float(info["fps"]),
