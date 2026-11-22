@@ -329,13 +329,10 @@ def octane_send(
             }
 
     # Export from 3ds Max.
-    # For OCS -> Studio: pause Studio before touching Max's Octane IPR so both Octanes
-    # never contend for the GPU, and pause + close Max's IPR after dumping (close_ipr=True).
-    if m == "ocs" and t == "studio":
-        try:
-            studio_mod.Studio(endpoint or studio_mod.DEFAULT_URL).lua("pcall(octane.render.pause)", timeout=10)
-        except studio_mod.StudioError:
-            pass
+    # For OCS: pause Max's Octane render before dumping and close Max's IPR afterwards
+    # (close_ipr=True) so Max frees GPU/VRAM before Studio loads the .ocs.
+    # Note: never call octane.render.pause() on Studio+ 2027.1 Beta 1 via Lua — it crashes
+    # Studio as soon as the user clicks a Render Target afterwards.
     try:
         if m == "orbx":
             exp = maxside.export_orbx(
@@ -838,12 +835,7 @@ def octane_sync(
     endpoint = link_data.get("url") or studio_mod.DEFAULT_URL
     h_queue = link_data.get("queue") or headless_mod.QUEUE
 
-    # 1. Fresh OCS export from Max (pause Studio first and pause/close Max IPR to avoid dual-GPU load)
-    if t == "studio":
-        try:
-            studio_mod.Studio(endpoint).lua("pcall(octane.render.pause)", timeout=10)
-        except studio_mod.StudioError:
-            pass
+    # 1. Fresh OCS export from Max (pause & close Max IPR after dumping to free GPU/VRAM)
     export_dir = os.path.dirname(os.path.abspath(str(link_data.get("export_path") or base_ocs)))
     try:
         fresh = maxside.export_ocs(client, path=export_dir, overwrite=False, pause_render=True, close_ipr=bool(close_ipr))
