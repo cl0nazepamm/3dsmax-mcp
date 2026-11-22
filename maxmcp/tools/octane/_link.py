@@ -66,6 +66,11 @@ def save_link(
     queue: Optional[str] = None,
     existing: Optional[dict[str, Any]] = None,
     name: Optional[str] = None,
+    reference: bool = False,
+    ref_node: Optional[str] = None,
+    workspace_ocs: Optional[str] = None,
+    nodes: Any = None,
+    layers: Any = None,
 ) -> dict[str, Any]:
     """Write or update the link sidecar record beside the export and return it."""
     if existing and existing.get("link_path"):
@@ -103,6 +108,11 @@ def save_link(
         "export_path": export_abs,
         "base_ocs": base_ocs,
         "octane_project": octane_project,
+        "reference": bool(reference),
+        "ref_node": ref_node,
+        "workspace_ocs": workspace_ocs,
+        "nodes": nodes,
+        "layers": layers,
         "imported": imported,
         "fps": float(fps),
         "start_frame": float(start_frame),

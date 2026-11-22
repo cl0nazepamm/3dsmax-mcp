@@ -52,13 +52,30 @@ def send(
     frames: Any = None,
     path: Optional[str] = None,
     *,
+    nodes: Any = None,
+    layers: Any = None,
+    name: Optional[str] = None,
+    reference: Optional[bool] = None,
+    include_children: bool = True,
+    include_lights: Optional[bool] = None,
     link: Any = None,
     overwrite: bool = False,
     url: Optional[str] = None,
     queue: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Export the current 3ds Max scene (ORBX by default, or OCS) and load/append it in Octane Standalone."""
+    """Export the 3ds Max scene (or selected nodes/layers) and load/append it in Octane Standalone.
+
+    ORBX to Studio defaults to `reference=True`: opens a clean .ocs workspace with a GT_REFERENCE node
+    so you are never trapped inside the .orbx, can append multiple ORBX exports side by side, and
+    re-sending via `link=` swaps only that reference node in place.
+    """
     frames_arg = list(frames) if isinstance(frames, tuple) else frames
+    nodes_arg = list(nodes) if isinstance(nodes, tuple) else nodes
+    if isinstance(nodes_arg, list):
+        nodes_arg = [int(n.handle) if hasattr(n, "handle") else n for n in nodes_arg]
+    elif hasattr(nodes_arg, "handle"):
+        nodes_arg = [int(nodes_arg.handle)]
+    layers_arg = list(layers) if isinstance(layers, tuple) else layers
     return call(
         "octane_send",
         method=method,
@@ -68,6 +85,12 @@ def send(
         parts=list(parts) if parts is not None else None,
         frames=frames_arg,
         path=path,
+        nodes=nodes_arg,
+        layers=layers_arg,
+        name=name,
+        reference=reference,
+        include_children=include_children,
+        include_lights=include_lights,
         link=link,
         overwrite=overwrite,
         url=url,

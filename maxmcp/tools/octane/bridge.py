@@ -202,12 +202,18 @@ def octane_send(
     parts: Optional[List[str]] = None,
     frames: Any = None,
     path: Optional[str] = None,
+    nodes: Any = None,
+    layers: Any = None,
+    name: Optional[str] = None,
+    reference: Optional[bool] = None,
+    include_children: bool = True,
+    include_lights: Optional[bool] = None,
     link: Optional[Union[dict, str]] = None,
     overwrite: bool = False,
     url: Optional[str] = None,
     queue: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Export the 3ds Max scene and load or append it into Octane Standalone.
+    """Export the 3ds Max scene (or selected geometry/layers) and load or append it in Octane Standalone.
 
     method: "orbx" (default, supported Octane plugin export; needs no Octane viewport) or
       "ocs" (PowerOCS research export via octane.dll; requires the Octane viewport in Max to be rendering).
@@ -216,13 +222,26 @@ def octane_send(
       already open in Octane without replacing it; skips duplicate render targets unless asked).
     discard: required (True) when into="new" would replace an unrelated non-empty project open
       in Studio. Ignored for headless (our own process) and when re-sending into the same `link`.
-    parts: append only — optional subset of ["geometry", "materials", "lights", "camera", "render_settings"].
+    parts: append only (when reference=False) — optional subset of
+      ["geometry", "materials", "lights", "camera", "render_settings"].
     frames: optional frame or range, e.g. 10 or (0, 100). Bakes animation for OCS; sets ORBX range.
     path: optional export folder or file path.
+    nodes: ORBX selective export — "selected", a node name/glob, or a list of names/globs/handles.
+    layers: ORBX selective export — Max layer name/glob or list of layer names/globs.
+    name: optional label for the exported file and GT_REFERENCE node (e.g. "car", "speaker").
+    reference: when True (default for ORBX -> Studio when parts is None), loads the export as a
+      GT_REFERENCE node inside a clean .ocs workspace wired into a "Max Sources" Geometry Group so
+      Studio is never trapped inside an .orbx package and multiple ORBX exports combine cleanly.
+      Re-sending with `link=` updates that reference node in place without touching Studio lookdev.
+    include_children: when True (default), `nodes` includes descendants in the hierarchy.
+    include_lights: include Max lights in selective ORBX export (defaults to False when filtering, True otherwise).
     link: optional previous link dict or path; recognizes re-sends without needing discard=True.
     overwrite: when True, attempts to replace the target filename if unlocked; locked files still
       auto-version so Max never pops an overwrite dialog.
     """
+    import json as _json
+    import os
+
     m = str(method or "orbx").strip().lower()
     if m not in _VALID_METHODS:
         raise ValueError(f"method must be 'orbx' or 'ocs', got {method!r}")
@@ -244,19 +263,43 @@ def octane_send(
     allowed_projects: list[str] = []
     if link is not None:
         existing_link = link_mod.load_link(link)
-        for p in (existing_link.get("octane_project"), existing_link.get("export_path")):
+        for p in (
+            existing_link.get("octane_project"),
+            existing_link.get("workspace_ocs"),
+            existing_link.get("export_path"),
+        ):
             if isinstance(p, str) and p:
                 allowed_projects.append(p)
         for h_item in existing_link.get("history") or ():
             ep = h_item.get("export_path") if isinstance(h_item, dict) else None
             if isinstance(ep, str) and ep:
                 allowed_projects.append(ep)
+        # Inherit selective filter & label from previous link when re-sending unless overridden
+        if nodes is None and existing_link.get("nodes") is not None:
+            nodes = existing_link.get("nodes")
+        if layers is None and existing_link.get("layers") is not None:
+            layers = existing_link.get("layers")
+        if name is None and existing_link.get("ref_node"):
+            name = str(existing_link["ref_node"])
+
+    # Default reference mode: True for ORBX -> Studio (unless parts filtering was explicitly requested)
+    if reference is None:
+        use_reference = (m == "orbx" and t == "studio" and clean_parts is None)
+    else:
+        use_reference = bool(reference)
+        if use_reference and clean_parts is not None:
+            raise ValueError("parts filtering cannot be combined with reference=True; pass reference=False")
+
+    if m == "ocs" and (nodes is not None or layers is not None):
+        raise ValueError("Selective nodes/layers export is supported with method='orbx' only")
 
     endpoint = (url or (existing_link or {}).get("url") or studio_mod.DEFAULT_URL) if t == "studio" else None
     h_queue = (queue or (existing_link or {}).get("queue") or headless_mod.QUEUE) if t == "headless" else None
     effective_discard = True if t == "headless" else bool(discard)
 
     # Preflight Studio state BEFORE spending time exporting if into="new" would refuse.
+    # Note: updating an existing reference link in-place never discards the Studio project.
+    is_ref_update = use_reference and existing_link is not None and bool(existing_link.get("ref_node"))
     if t == "studio":
         st = studio_mod.Studio(endpoint or studio_mod.DEFAULT_URL)
         try:
@@ -266,7 +309,13 @@ def octane_send(
         cur_items = _parse_int(st_fields.get("items"), 0) or 0
         cur_proj = str(st_fields.get("project") or "")
         allowed_norm = {_norm_path(p) for p in allowed_projects}
-        if mode == "new" and cur_items > 0 and not effective_discard and _norm_path(cur_proj) not in allowed_norm:
+        if (
+            mode == "new"
+            and not is_ref_update
+            and cur_items > 0
+            and not effective_discard
+            and _norm_path(cur_proj) not in allowed_norm
+        ):
             label = cur_proj or "(unsaved project)"
             return {
                 "status": "error",
@@ -281,7 +330,17 @@ def octane_send(
     # Export from 3ds Max.
     try:
         if m == "orbx":
-            exp = maxside.export_orbx(client, path=path, frames=frames, overwrite=overwrite)
+            exp = maxside.export_orbx(
+                client,
+                path=path,
+                frames=frames,
+                overwrite=overwrite,
+                nodes=nodes,
+                layers=layers,
+                name=name,
+                include_children=include_children,
+                include_lights=include_lights,
+            )
         else:
             exp = maxside.export_ocs(client, path=path, frames=frames, overwrite=overwrite)
     except maxside.MaxOctaneError as exc:
@@ -293,23 +352,51 @@ def octane_send(
     # Safety: never pass an .ocs with missing asset files to importFromFile (pops dialogs even under --no-gui).
     if export_path.lower().endswith(".ocs"):
         missing_assets = ocs_mod.scan_missing_files(export_path)
-        if missing_assets and mode == "append":
+        if missing_assets and (mode == "append" or use_reference):
             return {
                 "status": "error",
                 "error": (
-                    f"Refused to append {export_path}: {len(missing_assets)} referenced asset file(s) are missing "
-                    "(Octane importFromFile would pop a file dialog per missing file)."
+                    f"Refused to import {export_path}: {len(missing_assets)} referenced asset file(s) are missing "
+                    "(Octane would pop a file dialog per missing file)."
                 ),
                 "details": {"missing_files": missing_assets[:20]},
             }
         if missing_assets:
             warnings.append(f"{len(missing_assets)} referenced asset file(s) missing; loaded with callback")
 
-    # Load or append in Octane.
-    import json as _json
-
+    ref_node_name: Optional[str] = None
+    workspace_ocs: Optional[str] = None
     try:
-        if mode == "new":
+        if use_reference:
+            ref_node_name = name or (existing_link or {}).get("ref_node") or link_mod._base_name(export_path)
+            sidecar_dir = (
+                os.path.dirname(os.path.abspath(str(existing_link["link_path"])))
+                if (existing_link and existing_link.get("link_path"))
+                else link_mod.link_dir_for(export_path, ref_node_name)
+            )
+            os.makedirs(sidecar_dir, exist_ok=True)
+            workspace_ocs = os.path.join(sidecar_dir, "workspace.ocs")
+            res_wh = exp.get("resolution") or [0, 0]
+            ref_mode = "update" if is_ref_update else mode
+            out_text = _run_target_lua(
+                t,
+                lua_jobs.SEND_REFERENCE,
+                [
+                    export_path.replace("\\", "/"),
+                    ref_node_name,
+                    ref_mode,
+                    workspace_ocs.replace("\\", "/"),
+                    "1" if effective_discard else "0",
+                    _json.dumps(allowed_projects),
+                    str(int(res_wh[0]) if len(res_wh) >= 2 else 0),
+                    str(int(res_wh[1]) if len(res_wh) >= 2 else 0),
+                ],
+                timeout=600,
+                url=endpoint,
+                queue=h_queue,
+                kind="load" if ref_mode == "new" else "append",
+            )
+        elif mode == "new":
             out_text = _run_target_lua(
                 t,
                 lua_jobs.SEND_NEW,
@@ -347,7 +434,7 @@ def octane_send(
             "error": str(fields["refused"]),
             "details": {"export_path": export_path},
         }
-    if mode == "new" and fields.get("loaded") != "true":
+    if (mode == "new" or use_reference) and fields.get("loaded") != "true":
         return {
             "status": "error",
             "error": f"Octane could not load {export_path}",
@@ -362,7 +449,7 @@ def octane_send(
     if missing_list:
         warnings.append(f"Octane reported {len(missing_list)} missing file(s): {', '.join(missing_list[:5])}")
 
-    octane_project = str(fields.get("project") or (export_path if mode == "new" else ""))
+    octane_project = str(fields.get("project") or (workspace_ocs or export_path if mode == "new" else ""))
     scene_info = exp.get("scene_info") or {}
 
     record = link_mod.save_link(
@@ -379,6 +466,12 @@ def octane_send(
         url=endpoint,
         queue=h_queue,
         existing=existing_link,
+        name=name,
+        reference=use_reference,
+        ref_node=ref_node_name,
+        workspace_ocs=workspace_ocs,
+        nodes=nodes,
+        layers=layers,
     )
 
     result: dict[str, Any] = dict(record)
@@ -387,12 +480,18 @@ def octane_send(
         "bytes": int(exp.get("bytes") or 0),
         "seconds": float(exp.get("seconds") or 0.0),
         "baked": bool(exp.get("baked", False)),
+        "exported_node_count": exp.get("exported_node_count"),
+        "exported_nodes": exp.get("exported_nodes"),
     }
     result["octane"] = {
         "target": t,
         "into": mode,
+        "reference": use_reference,
+        "ref_node": fields.get("ref_node") or ref_node_name,
+        "action": fields.get("action") or mode,
+        "wired": fields.get("wired") == "true" if "wired" in fields else None,
         "project": octane_project,
-        "items": _parse_int(fields.get("items") if mode == "new" else fields.get("items_after"), len(imported)),
+        "items": _parse_int(fields.get("items") if "items" in fields else fields.get("items_after"), len(imported)),
         "imported_count": len(imported),
         "skipped_render_target": fields.get("skipped_render_target") == "true",
         "render_target": fields.get("render_target") or "",

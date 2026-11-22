@@ -13,6 +13,11 @@ from typing import Any
 
 PICK_TARGET = """
 local function pickTarget(sg)
+  local top = sg:findNodes(octane.NT_RENDERTARGET, false)
+  for _, rt in ipairs(top) do
+    if rt:getInputNode(octane.P_MESH) then return rt end
+  end
+  if top[1] then return top[1] end
   local found = sg:findNodes(octane.NT_RENDERTARGET, true)
   for _, rt in ipairs(found) do
     if rt:getInputNode(octane.P_MESH) then return rt end
@@ -375,6 +380,235 @@ print("time_end=" .. span[2])
 print("render_target=" .. (rt and rt.name or ""))
 print("imported_json=" .. octane.json.encode(summary))
 """
+
+
+# ---- GT_REFERENCE workspace send (keeps Studio in a clean .ocs, never trapped in .orbx) ----
+
+# arg[1]: path to .orbx / .ocs file to reference
+# arg[2]: reference node name (e.g. "test_oct_sauber" or "speaker")
+# arg[3]: mode: "new" | "append" | "update"
+# arg[4]: workspace .ocs path (loaded on mode=="new" so Studio starts in a clean .ocs, not inside .orbx)
+# arg[5]: "1" to discard an unrelated non-empty project on mode=="new"
+# arg[6]: JSON array of allowed project paths (this link's own workspace/exports)
+# arg[7]: resolution width (0 to skip)
+# arg[8]: resolution height (0 to skip)
+SEND_REFERENCE = PICK_TARGET + r"""
+local path, refName, mode, wsPath = arg[1], arg[2], arg[3], arg[4]
+local discard, allowedJson = arg[5] == "1", arg[6] or "[]"
+local resW, resH = tonumber(arg[7]) or 0, tonumber(arg[8]) or 0
+
+local sg = octane.project.getSceneGraph()
+local current = (octane.project.getCurrentProject() or "")
+local currentNorm = current:gsub("\\", "/"):lower()
+local curItems = #sg:getOwnedItems()
+
+local allowed = {}
+if wsPath and #wsPath > 0 then allowed[wsPath:gsub("\\", "/"):lower()] = true end
+local okDec, list = pcall(octane.json.decode, allowedJson)
+if okDec and type(list) == "table" then
+  for _, p in ipairs(list) do
+    if type(p) == "string" and #p > 0 then
+      allowed[p:gsub("\\", "/"):lower()] = true
+    end
+  end
+end
+
+local function findRefByName(graph, name)
+  for _, it in ipairs(graph:getOwnedItems()) do
+    if it.isGraph and tonumber(it.type) == octane.GT_REFERENCE and tostring(it.name or "") == name then
+      return it
+    end
+  end
+  return nil
+end
+
+local function findGeoGroup(graph)
+  -- Prefer "Max Sources", else the NT_GEO_GROUP wired to the render target's P_MESH
+  for _, it in ipairs(graph:getOwnedItems()) do
+    if (not it.isGraph) and tonumber(it.type) == octane.NT_GEO_GROUP and tostring(it.name or "") == "Max Sources" then
+      return it
+    end
+  end
+  local rt = pickTarget(graph)
+  if rt then
+    local mesh = rt:getInputNode(octane.P_MESH)
+    if mesh and tonumber(mesh.type) == octane.NT_GEO_GROUP then return mesh end
+  end
+  return nil
+end
+
+local function connectRefToGeoGroup(geoGrp, ref)
+  local outs = ref:getOutputNodes()
+  local geoOut = nil
+  for _, o in ipairs(outs) do
+    if tonumber(o.type) == octane.NT_OUT_GEOMETRY or tonumber(o.type) == 30012 then
+      geoOut = o
+      break
+    end
+  end
+  geoOut = geoOut or outs[1]
+  if not geoOut then return false end
+  local count = tonumber(geoGrp:getAttribute(octane.A_PIN_COUNT)) or 0
+  -- Check if already connected
+  for i = 1, count do
+    if geoGrp:getConnectedNodeIx(i) == geoOut then return true end
+  end
+  geoGrp:setAttribute(octane.A_PIN_COUNT, count + 1, true)
+  geoGrp:connectToIx(count + 1, geoOut, true)
+  return true
+end
+
+-- In-place update when updating an existing reference node in the open scene
+if mode == "update" then
+  local existing = findRefByName(sg, refName)
+  if existing then
+    existing:setAttribute(octane.A_EXTERNAL_REFERENCE_PATH, path, false)
+    existing:setAttribute(octane.A_LOAD_REFERENCE, true, true)
+    if existing:hasAttribute(octane.A_RELOAD) then
+      existing:setAttribute(octane.A_RELOAD, true, true)
+    end
+    local geoGrp = findGeoGroup(sg)
+    if geoGrp then connectRefToGeoGroup(geoGrp, existing) end
+    local span = sg:getAnimationTimeSpan()
+    local rt = pickTarget(sg)
+    local items = sg:getOwnedItems()
+    local summary = {}
+    for _, it in ipairs(items) do
+      summary[#summary + 1] = { name = tostring(it.name or ""), type = tonumber(it.type) or 0, is_graph = it.isGraph == true }
+    end
+    print("loaded=true")
+    print("action=updated")
+    print("ref_node=" .. refName)
+    print("project=" .. tostring(octane.project.getCurrentProject() or ""))
+    print("items=" .. #items)
+    print("time_start=" .. span[1])
+    print("time_end=" .. span[2])
+    print("render_target=" .. (rt and rt.name or ""))
+    print("imported_json=" .. octane.json.encode(summary))
+    return 0
+  end
+  -- If the reference node is no longer in the open scene, fall through to mode="new"
+  mode = "new"
+end
+
+if mode == "new" then
+  if curItems > 0 and not allowed[currentNorm] and not discard then
+    local projLabel = (#current > 0) and current or "(unsaved project)"
+    print("refused=Studio has " .. projLabel .. " open with " .. curItems .. " items; ask before discarding it (pass discard=True to replace)")
+    return 0
+  end
+  -- Load a clean blank .ocs workspace so Studio is NEVER trapped inside an .orbx package
+  local fh = assert(io.open(wsPath, "wb"))
+  fh:write("<?xml version='1.0' encoding='utf-8'?>\n<OCS2 version='15050000'>\n <graph id='1' type='1' name='Scene'/>\n</OCS2>\n")
+  fh:close()
+  local okLoad = octane.project.load(wsPath, function() return nil end)
+  if not okLoad then
+    print("loaded=false")
+    return 0
+  end
+  sg = octane.project.getSceneGraph()
+
+  local ref = octane.nodegraph.create{ type = octane.GT_REFERENCE, name = refName, graphOwner = sg }
+  ref:setAttribute(octane.A_EXTERNAL_REFERENCE_PATH, path, false)
+  ref:setAttribute(octane.A_LOAD_REFERENCE, true, true)
+  ref.position = { 0, 0 }
+
+  local geoGrp = octane.node.create{ type = octane.NT_GEO_GROUP, name = "Max Sources", graphOwner = sg }
+  geoGrp.position = { 0, 120 }
+  geoGrp:setAttribute(octane.A_PIN_COUNT, 0, true)
+  connectRefToGeoGroup(geoGrp, ref)
+
+  local rt = octane.node.create{ type = octane.NT_RENDERTARGET, name = "Studio Render Target", graphOwner = sg }
+  rt.position = { 0, 240 }
+  rt:connectTo(octane.P_MESH, geoGrp, true)
+  if resW > 0 and resH > 0 then
+    local film = rt:getInputNode(octane.P_FILM_SETTINGS)
+    if film then film:setPinValue(octane.P_RESOLUTION, { resW, resH }) end
+  end
+
+  -- Copy camera and environment from inside the reference so Studio starts framed & lit like Max
+  local refRTs = ref:findNodes(octane.NT_RENDERTARGET, true)
+  if refRTs[1] then
+    local srcCam = refRTs[1]:getInputNode(octane.P_CAMERA)
+    if srcCam then
+      local camCopy = sg:copyItemTree(srcCam)
+      camCopy.position = { -220, 120 }
+      rt:connectTo(octane.P_CAMERA, camCopy, true)
+    end
+    local srcEnv = refRTs[1]:getInputNode(octane.P_ENVIRONMENT)
+    if srcEnv then
+      local envCopy = sg:copyItemTree(srcEnv)
+      envCopy.position = { 220, 120 }
+      rt:connectTo(octane.P_ENVIRONMENT, envCopy, true)
+    end
+  end
+
+  local items = sg:getOwnedItems()
+  local span = sg:getAnimationTimeSpan()
+  local summary = {}
+  for _, it in ipairs(items) do
+    summary[#summary + 1] = { name = tostring(it.name or ""), type = tonumber(it.type) or 0, is_graph = it.isGraph == true }
+  end
+  print("loaded=true")
+  print("action=created")
+  print("ref_node=" .. refName)
+  print("project=" .. tostring(octane.project.getCurrentProject() or ""))
+  print("items=" .. #items)
+  print("time_start=" .. span[1])
+  print("time_end=" .. span[2])
+  print("render_target=" .. rt.name)
+  print("imported_json=" .. octane.json.encode(summary))
+  return 0
+end
+
+-- mode == "append": add a GT_REFERENCE node beside what is open (or update if same refName exists)
+local beforeItems = #sg:getOwnedItems()
+local ref = findRefByName(sg, refName)
+local action = "updated"
+if ref then
+  ref:setAttribute(octane.A_EXTERNAL_REFERENCE_PATH, path, false)
+  ref:setAttribute(octane.A_LOAD_REFERENCE, true, true)
+  if ref:hasAttribute(octane.A_RELOAD) then
+    ref:setAttribute(octane.A_RELOAD, true, true)
+  end
+else
+  action = "appended"
+  -- Space new reference nodes horizontally so they don't stack on top of each other
+  local refCount = 0
+  for _, it in ipairs(sg:getOwnedItems()) do
+    if it.isGraph and tonumber(it.type) == octane.GT_REFERENCE then refCount = refCount + 1 end
+  end
+  ref = octane.nodegraph.create{ type = octane.GT_REFERENCE, name = refName, graphOwner = sg }
+  ref:setAttribute(octane.A_EXTERNAL_REFERENCE_PATH, path, false)
+  ref:setAttribute(octane.A_LOAD_REFERENCE, true, true)
+  ref.position = { refCount * 220, 0 }
+end
+
+local geoGrp = findGeoGroup(sg)
+local wired = false
+if geoGrp then
+  wired = connectRefToGeoGroup(geoGrp, ref)
+end
+
+local items = sg:getOwnedItems()
+local span = sg:getAnimationTimeSpan()
+local rt = pickTarget(sg)
+local summary = { { name = refName, type = octane.GT_REFERENCE, is_graph = true } }
+print("loaded=true")
+print("action=" .. action)
+print("ref_node=" .. refName)
+print("wired=" .. tostring(wired))
+print("project=" .. tostring(octane.project.getCurrentProject() or ""))
+print("items_before=" .. beforeItems)
+print("items_after=" .. #items)
+print("imported_count=1")
+print("skipped_render_target=true")
+print("time_start=" .. span[1])
+print("time_end=" .. span[2])
+print("render_target=" .. (rt and rt.name or ""))
+print("imported_json=" .. octane.json.encode(summary))
+"""
+
 
 
 # ---- Phase 4: inspect live Octane scene for compare -------------------------

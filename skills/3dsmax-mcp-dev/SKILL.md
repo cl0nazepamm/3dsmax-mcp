@@ -46,7 +46,7 @@ MAXScript pitfalls.
 ### Lighting and rendering
 - Read the `notes` in `mx.render_setup()` once per renderer before lighting: they hold what differs (which units exist, how the sun is placed, what a kind cannot do).
 - An over- or underexposed frame is fixed on the camera or the lights, then rendered again in the same call.
-- Octane Standalone bridge: use `mx.octane.send()` (`method="orbx"` default, `"ocs"` opt-in for iterative 3-way `mx.octane.sync()`), `mx.octane.compare()`, `mx.octane.status()`, and `mx.octane.render()` / `job()` / `cancel()`. Pass `into="append"` only when asked to keep the open Studio scene, and `discard=True` only after the user agrees to replace an open project.
+- Octane Standalone bridge: use `mx.octane.send()` (`method="orbx"` default, `nodes`/`layers` for selective geo export, loads into a clean `.ocs` workspace as a `GT_REFERENCE` node by default; `"ocs"` opt-in for iterative 3-way `mx.octane.sync()`), `mx.octane.compare()`, `mx.octane.status()`, and `mx.octane.render()` / `job()` / `cancel()`. Pass `into="append"` only when asked to keep the open Studio scene, and `discard=True` only after the user agrees to replace an open project.
 
 ### Viewport
 - Open `agent_viewport(action="open")` before inspection captures, so they never move the user's view. Release and reopen it after a scene load.

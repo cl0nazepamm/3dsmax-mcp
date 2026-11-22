@@ -224,10 +224,22 @@ def _color_val(obj, names):
 
 mats = []
 seen_mats = set()
-for m in rt.sceneMaterials:
+
+def _walk_mat(m):
+    if m is None:
+        return
+    cls_name = str(rt.classOf(m))
+    # Recurse into Multi/Sub-Object and Blend/Composite/Shell containers
+    if hasattr(m, "materialList"):
+        try:
+            for sub in m.materialList:
+                _walk_mat(sub)
+            return
+        except Exception:
+            pass
     mname = str(m.name)
     if mname in seen_mats:
-        continue
+        return
     seen_mats.add(mname)
     pins = {}
     alb = _color_val(m, ("albedo_color", "albedo", "base_color", "diffuse_color", "diffuse"))
@@ -246,7 +258,10 @@ for m in rt.sceneMaterials:
     op = _float_val(m, ("opacity", "opacity_value"))
     if op is not None:
         pins["opacity"] = op
-    mats.append({"name": mname, "class": str(rt.classOf(m)), "pins": pins})
+    mats.append({"name": mname, "class": cls_name, "pins": pins})
+
+for m in rt.sceneMaterials:
+    _walk_mat(m)
 
 # Visible lights
 lights = []
@@ -360,15 +375,24 @@ def export_orbx(
     frames: Any = None,
     overwrite: bool = False,
     keep_abc: bool = False,
+    nodes: Any = None,
+    layers: Any = None,
+    name: Optional[str] = None,
+    include_children: bool = True,
+    include_lights: Optional[bool] = None,
     timeout: float = 600.0,
 ) -> dict[str, Any]:
-    """Export the current 3ds Max scene via Octane's native OrbxLocalExport().
+    """Export the current 3ds Max scene (or selected nodes/layers) via Octane's OrbxLocalExport().
 
-    Works without opening the Octane viewport. Temporarily configures the
-    renderer's exporter_* properties and restores them afterward.
+    Works without opening the Octane viewport. Temporarily configures the renderer's
+    exporter_* properties (and hides non-selected geometry when nodes/layers are given)
+    under undo off, and restores everything in finally:.
     """
     info = get_scene_info(client)
-    out_dir, stem, out_path, warnings = resolve_export_target(info, ".orbx", path=path, overwrite=overwrite)
+    info_for_name = dict(info)
+    if name:
+        info_for_name["max_file"] = _safe_stem(name) + ".max"
+    out_dir, stem, out_path, warnings = resolve_export_target(info_for_name, ".orbx", path=path, overwrite=overwrite)
 
     frame_list: Optional[list[int]] = None
     use_anim = False
@@ -380,6 +404,44 @@ def export_orbx(
         end_frame = float(frame_list[-1])
         use_anim = len(frame_list) > 1 or start_frame != float(info["frame"])
 
+    # Normalize node/layer filters
+    use_selected = False
+    node_patterns: list[str] = []
+    node_handles: list[int] = []
+    if nodes is not None:
+        if isinstance(nodes, str):
+            if nodes.strip().lower() in ("selected", "selection"):
+                use_selected = True
+            else:
+                node_patterns.append(nodes)
+        elif isinstance(nodes, (list, tuple, set)):
+            for item in nodes:
+                if isinstance(item, str):
+                    if item.strip().lower() in ("selected", "selection"):
+                        use_selected = True
+                    else:
+                        node_patterns.append(item)
+                elif isinstance(item, int) and not isinstance(item, bool):
+                    node_handles.append(item)
+                elif hasattr(item, "handle"):
+                    node_handles.append(int(item.handle))
+                elif hasattr(item, "name"):
+                    node_patterns.append(str(item.name))
+        elif hasattr(nodes, "handle"):
+            node_handles.append(int(nodes.handle))
+        elif hasattr(nodes, "name"):
+            node_patterns.append(str(nodes.name))
+
+    layer_patterns: list[str] = []
+    if layers is not None:
+        if isinstance(layers, str):
+            layer_patterns = [layers]
+        else:
+            layer_patterns = [str(l) for l in layers]
+
+    filtering = use_selected or bool(node_patterns) or bool(node_handles) or bool(layer_patterns)
+    keep_lights = (not filtering) if include_lights is None else bool(include_lights)
+
     tpf = int(info.get("ticks_per_frame") or 160)
     params = {
         "out_dir": out_dir,
@@ -389,10 +451,17 @@ def export_orbx(
         "start_ticks": int(round(start_frame * tpf)),
         "end_ticks": int(round(end_frame * tpf)),
         "keep_abc": bool(keep_abc),
+        "filtering": filtering,
+        "use_selected": use_selected,
+        "node_patterns": node_patterns,
+        "node_handles": node_handles,
+        "layer_patterns": layer_patterns,
+        "include_children": bool(include_children),
+        "keep_lights": keep_lights,
     }
 
     code = f"""
-import os, time
+import fnmatch, os, time
 params = {params!r}
 r = rt.renderers.current
 r_cls = str(rt.classOf(r))
@@ -400,6 +469,61 @@ if not hasattr(r, "exporter_path") or not hasattr(r, "exporter_shortname"):
     raise RuntimeError(
         f"Current renderer is {{r_cls}}, not OctaneRender. Switch the renderer to Octane before exporting ORBX."
     )
+
+# Build selective isolation set if nodes/layers filter was requested
+hidden_backup = []
+matched_names = []
+if params["filtering"]:
+    keep_handles = set()
+    all_objs = list(rt.objects)
+
+    def _add_with_children(obj):
+        h = int(obj.inode.handle)
+        if h in keep_handles:
+            return
+        keep_handles.add(h)
+        if params["include_children"]:
+            try:
+                for ch in obj.children:
+                    _add_with_children(ch)
+            except Exception:
+                pass
+
+    if params["use_selected"]:
+        for o in rt.selection:
+            _add_with_children(o)
+    for h in params["node_handles"]:
+        try:
+            o = rt.getAnimByHandle(h)
+            if o is not None:
+                _add_with_children(o)
+        except Exception:
+            pass
+    if params["node_patterns"]:
+        pats = [p.lower() for p in params["node_patterns"]]
+        for o in all_objs:
+            oname = str(o.name).lower()
+            if any(fnmatch.fnmatchcase(oname, pat) for pat in pats):
+                _add_with_children(o)
+    if params["layer_patterns"]:
+        lpats = [p.lower() for p in params["layer_patterns"]]
+        for o in all_objs:
+            try:
+                lname = str(o.layer.name).lower()
+            except Exception:
+                lname = ""
+            if any(fnmatch.fnmatchcase(lname, pat) for pat in lpats):
+                _add_with_children(o)
+
+    # Check that at least one visible geometry/shape (or light if keep_lights) matched
+    for o in all_objs:
+        h = int(o.inode.handle)
+        if h in keep_handles and (not o.isHidden) and rt.superClassOf(o) in (rt.GeometryClass, rt.shape):
+            matched_names.append(str(o.name))
+    if not matched_names:
+        raise RuntimeError(
+            "No visible geometry matched the requested nodes/layers filter; nothing exported."
+        )
 
 saved = {{}}
 for prop in (
@@ -415,6 +539,20 @@ for prop in (
         saved[prop] = getattr(r, prop)
 
 try:
+    if params["filtering"]:
+        with pymxs.undo(False):
+            for o in all_objs:
+                if o.isHidden:
+                    continue
+                sc = rt.superClassOf(o)
+                if sc == rt.camera or rt.classOf(o) == rt.Targetobject:
+                    continue
+                if sc == rt.light and params["keep_lights"]:
+                    continue
+                if sc in (rt.GeometryClass, rt.shape, rt.light) and int(o.inode.handle) not in keep_handles:
+                    hidden_backup.append((o, bool(o.isNodeHidden)))
+                    o.isNodeHidden = True
+
     r.exporter_pathType = 0
     r.exporter_path = params["out_dir"]
     r.exporter_shortname = params["stem"]
@@ -433,6 +571,13 @@ try:
     cur_frame = int(rt.OctaneMaxFPI.orbxExportCurFrame)
     frame_count = int(rt.OctaneMaxFPI.orbxExportFrameCount)
 finally:
+    if hidden_backup:
+        with pymxs.undo(False):
+            for o, prev in hidden_backup:
+                try:
+                    o.isNodeHidden = prev
+                except Exception:
+                    pass
     for prop, val in saved.items():
         try:
             setattr(r, prop, val)
@@ -454,6 +599,9 @@ result = {{
     "cur_frame": cur_frame,
     "frame_count": frame_count,
     "ret": ret,
+    "exported_nodes": matched_names[:50] if params["filtering"] else None,
+    "exported_node_count": len(matched_names) if params["filtering"] else None,
+    "resolution": [int(rt.renderWidth), int(rt.renderHeight)],
 }}
 """
     res = dict(_run_max_python(client, code, timeout=timeout))
@@ -468,6 +616,8 @@ result = {{
         "units": info["units"],
         "exported_at": datetime.datetime.now().isoformat(timespec="seconds"),
         "seconds": res["seconds"],
+        "filtered": filtering,
+        "exported_node_count": res.get("exported_node_count"),
     }
     runner.write_json(res["path"] + ".json", manifest)
     res.update({
