@@ -1,0 +1,830 @@
+"""Octane Standalone bridge tools: status and raw Lua execution (Phase 1).
+
+Both tools run identically in the MCP server process and inside 3ds Max's Python.
+"""
+
+from __future__ import annotations
+
+from typing import Any, List, Optional, Sequence, Union
+
+from ...server import client, mcp
+from . import _compare as compare_mod
+from . import _headless as headless_mod
+from . import _link as link_mod
+from . import _lua_jobs as lua_jobs
+from . import _maxside as maxside
+from . import _ocs as ocs_mod
+from . import _runner as runner
+from . import _studio as studio_mod
+from . import _sync as sync_mod
+
+_VALID_TARGETS = ("studio", "headless")
+_VALID_METHODS = ("orbx", "ocs")
+_VALID_INTO = ("new", "append")
+_VALID_PARTS = frozenset({"geometry", "materials", "lights", "camera", "render_settings"})
+
+
+def _validate_target(target: str) -> str:
+    t = str(target or "studio").strip().lower()
+    if t not in _VALID_TARGETS:
+        raise ValueError(f"target must be 'studio' or 'headless', got {target!r}")
+    return t
+
+
+def _parse_int(value: Any, default: Optional[int] = None) -> Optional[int]:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _parse_float(value: Any, default: Optional[float] = None) -> Optional[float]:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+@mcp.tool()
+def octane_status(
+    target: str = "studio",
+    url: Optional[str] = None,
+    queue: Optional[str] = None,
+    start: bool = False,
+) -> dict[str, Any]:
+    """Inspect Octane Standalone status: Studio MCP endpoint or headless job server.
+
+    target: "studio" (Otoy's MCP endpoint, default http://localhost:8180/mcp) or
+      "headless" (the managed octane-cli job server).
+    url: override Studio MCP URL (only for target="studio").
+    queue: override headless queue folder (only for target="headless").
+    start: when True on target="headless", start the headless server if it is not running.
+    """
+    t = _validate_target(target)
+    if t == "studio":
+        endpoint = url or studio_mod.DEFAULT_URL
+        st = studio_mod.Studio(endpoint)
+        try:
+            fields = st.status()
+        except studio_mod.StudioError as exc:
+            return {
+                "target": "studio",
+                "reachable": False,
+                "url": endpoint,
+                "reason": str(exc),
+            }
+        res_raw = fields.get("resolution") or ""
+        resolution = None
+        if isinstance(res_raw, str) and "x" in res_raw:
+            parts = res_raw.split("x", 1)
+            w, h = _parse_int(parts[0]), _parse_int(parts[1])
+            if w is not None and h is not None:
+                resolution = [w, h]
+        return {
+            "target": "studio",
+            "reachable": True,
+            "url": endpoint,
+            "version": fields.get("version") or "",
+            "project": fields.get("project") or "",
+            "loaded_from_package": fields.get("loaded_from_package") == "true",
+            "items": _parse_int(fields.get("items"), 0),
+            "time_start": _parse_float(fields.get("time_start"), 0.0),
+            "time_end": _parse_float(fields.get("time_end"), 0.0),
+            "render_target": fields.get("render_target") or "",
+            "resolution": resolution,
+            "devices": _parse_int(fields.get("devices"), 0),
+        }
+
+    h = headless_mod.Headless(queue or headless_mod.QUEUE)
+    if start and not h.running():
+        st_info = h.ensure_ready(pump=client.pause)
+    else:
+        st_info = h.status()
+    return {
+        "target": "headless",
+        "reachable": bool(st_info.get("ready")),
+        **st_info,
+        "available_executables": headless_mod.find_executables(),
+    }
+
+
+@mcp.tool()
+def octane_lua(
+    script: str,
+    args: Optional[List[str]] = None,
+    target: str = "studio",
+    timeout: int = 60,
+    max_bytes: int = 65536,
+    url: Optional[str] = None,
+    queue: Optional[str] = None,
+) -> dict[str, Any]:
+    """Run a raw Octane Lua script on Studio (via Otoy's MCP) or headless Octane.
+
+    script: Lua 5.3 source executed inside Octane.
+    args: optional list of string arguments (available as arg[1]..arg[n]).
+    target: "studio" (default) or "headless" (started on demand if not running).
+    timeout: max seconds to wait (1..600 for Studio).
+    max_bytes: output size cap in bytes (Studio).
+    """
+    t = _validate_target(target)
+    arg_list = [str(a) for a in (args or ())]
+    if t == "studio":
+        endpoint = url or studio_mod.DEFAULT_URL
+        st = studio_mod.Studio(endpoint)
+        try:
+            raw = st.lua_raw(script, args=arg_list, timeout=timeout, max_bytes=max_bytes)
+        except studio_mod.StudioError as exc:
+            return {"status": "error", "code": "BRIDGE_DOWN", "error": str(exc)}
+        return {
+            "target": "studio",
+            "url": endpoint,
+            "output": raw.get("output", ""),
+            "exit_code": int(raw.get("exitCode", 0) or 0),
+            "truncated": bool(raw.get("truncated", False)),
+        }
+
+    h = headless_mod.Headless(queue or headless_mod.QUEUE)
+    try:
+        h.ensure_ready(pump=client.pause)
+        res = h.run(script, args=arg_list, timeout=timeout, kind="lua", pump=client.pause)
+    except headless_mod.HeadlessError as exc:
+        return {"status": "error", "error": str(exc)}
+    return {
+        "target": "headless",
+        "queue": h.queue,
+        "job_id": res.get("id", ""),
+        "output": res.get("output", ""),
+        "exit_code": int(res.get("exitCode", 0) or 0),
+        "seconds": float(res.get("seconds", 0.0) or 0.0),
+        "truncated": bool(res.get("truncated", False)),
+    }
+
+
+def _norm_path(p: str) -> str:
+    return p.replace("\\", "/").lower()
+
+
+def _run_target_lua(
+    target: str,
+    script: str,
+    args: List[str],
+    *,
+    timeout: int = 600,
+    url: Optional[str] = None,
+    queue: Optional[str] = None,
+    kind: str = "lua",
+) -> str:
+    """Execute a bridge Lua snippet on either Studio or headless Octane and return its stdout."""
+    if target == "studio":
+        st = studio_mod.Studio(url or studio_mod.DEFAULT_URL)
+        return st.lua(script, args=args, timeout=timeout, max_bytes=262144)
+    h = headless_mod.Headless(queue or headless_mod.QUEUE)
+    h.ensure_ready(pump=client.pause)
+    res = h.run(script, args=args, timeout=timeout, kind=kind, pump=client.pause)
+    return str(res.get("output", ""))
+
+
+def _parse_json_field(raw: Any, default: Any) -> Any:
+    if not isinstance(raw, str) or not raw:
+        return default
+    try:
+        return __import__("json").loads(raw)
+    except ValueError:
+        return default
+
+
+@mcp.tool()
+def octane_send(
+    method: str = "orbx",
+    target: str = "studio",
+    into: str = "new",
+    discard: bool = False,
+    parts: Optional[List[str]] = None,
+    frames: Any = None,
+    path: Optional[str] = None,
+    link: Optional[Union[dict, str]] = None,
+    overwrite: bool = False,
+    url: Optional[str] = None,
+    queue: Optional[str] = None,
+) -> dict[str, Any]:
+    """Export the 3ds Max scene and load or append it into Octane Standalone.
+
+    method: "orbx" (default, supported Octane plugin export; needs no Octane viewport) or
+      "ocs" (PowerOCS research export via octane.dll; requires the Octane viewport in Max to be rendering).
+    target: "studio" (Otoy's MCP endpoint, default) or "headless" (managed octane-cli job server).
+    into: "new" (default; loads into a fresh Octane scene) or "append" (imports beside what is
+      already open in Octane without replacing it; skips duplicate render targets unless asked).
+    discard: required (True) when into="new" would replace an unrelated non-empty project open
+      in Studio. Ignored for headless (our own process) and when re-sending into the same `link`.
+    parts: append only — optional subset of ["geometry", "materials", "lights", "camera", "render_settings"].
+    frames: optional frame or range, e.g. 10 or (0, 100). Bakes animation for OCS; sets ORBX range.
+    path: optional export folder or file path.
+    link: optional previous link dict or path; recognizes re-sends without needing discard=True.
+    overwrite: when True, attempts to replace the target filename if unlocked; locked files still
+      auto-version so Max never pops an overwrite dialog.
+    """
+    m = str(method or "orbx").strip().lower()
+    if m not in _VALID_METHODS:
+        raise ValueError(f"method must be 'orbx' or 'ocs', got {method!r}")
+    t = _validate_target(target)
+    mode = str(into or "new").strip().lower()
+    if mode not in _VALID_INTO:
+        raise ValueError(f"into must be 'new' or 'append', got {into!r}")
+
+    clean_parts: Optional[list[str]] = None
+    if parts is not None:
+        if mode != "append":
+            raise ValueError("parts is only supported with into='append'")
+        clean_parts = [str(p).strip().lower() for p in parts]
+        bad = [p for p in clean_parts if p not in _VALID_PARTS]
+        if bad:
+            raise ValueError(f"unknown parts {bad!r}; valid parts: {sorted(_VALID_PARTS)}")
+
+    existing_link: Optional[dict[str, Any]] = None
+    allowed_projects: list[str] = []
+    if link is not None:
+        existing_link = link_mod.load_link(link)
+        for p in (existing_link.get("octane_project"), existing_link.get("export_path")):
+            if isinstance(p, str) and p:
+                allowed_projects.append(p)
+        for h_item in existing_link.get("history") or ():
+            ep = h_item.get("export_path") if isinstance(h_item, dict) else None
+            if isinstance(ep, str) and ep:
+                allowed_projects.append(ep)
+
+    endpoint = (url or (existing_link or {}).get("url") or studio_mod.DEFAULT_URL) if t == "studio" else None
+    h_queue = (queue or (existing_link or {}).get("queue") or headless_mod.QUEUE) if t == "headless" else None
+    effective_discard = True if t == "headless" else bool(discard)
+
+    # Preflight Studio state BEFORE spending time exporting if into="new" would refuse.
+    if t == "studio":
+        st = studio_mod.Studio(endpoint or studio_mod.DEFAULT_URL)
+        try:
+            st_fields = st.status()
+        except studio_mod.StudioError as exc:
+            return {"status": "error", "code": "BRIDGE_DOWN", "error": str(exc)}
+        cur_items = _parse_int(st_fields.get("items"), 0) or 0
+        cur_proj = str(st_fields.get("project") or "")
+        allowed_norm = {_norm_path(p) for p in allowed_projects}
+        if mode == "new" and cur_items > 0 and not effective_discard and _norm_path(cur_proj) not in allowed_norm:
+            label = cur_proj or "(unsaved project)"
+            return {
+                "status": "error",
+                "code": "SCENE_CONFLICT",
+                "error": (
+                    f"Studio has {label} open with {cur_items} items; ask before discarding it "
+                    "(pass discard=True to replace, or into='append' to keep it)."
+                ),
+                "details": {"project": cur_proj, "items": cur_items},
+            }
+
+    # Export from 3ds Max.
+    try:
+        if m == "orbx":
+            exp = maxside.export_orbx(client, path=path, frames=frames, overwrite=overwrite)
+        else:
+            exp = maxside.export_ocs(client, path=path, frames=frames, overwrite=overwrite)
+    except maxside.MaxOctaneError as exc:
+        return {"status": "error", "error": str(exc)}
+
+    export_path = str(exp["path"])
+    warnings: list[str] = list(exp.get("warnings") or [])
+
+    # Safety: never pass an .ocs with missing asset files to importFromFile (pops dialogs even under --no-gui).
+    if export_path.lower().endswith(".ocs"):
+        missing_assets = ocs_mod.scan_missing_files(export_path)
+        if missing_assets and mode == "append":
+            return {
+                "status": "error",
+                "error": (
+                    f"Refused to append {export_path}: {len(missing_assets)} referenced asset file(s) are missing "
+                    "(Octane importFromFile would pop a file dialog per missing file)."
+                ),
+                "details": {"missing_files": missing_assets[:20]},
+            }
+        if missing_assets:
+            warnings.append(f"{len(missing_assets)} referenced asset file(s) missing; loaded with callback")
+
+    # Load or append in Octane.
+    import json as _json
+
+    try:
+        if mode == "new":
+            out_text = _run_target_lua(
+                t,
+                lua_jobs.SEND_NEW,
+                [
+                    export_path.replace("\\", "/"),
+                    "1" if effective_discard else "0",
+                    _json.dumps(allowed_projects),
+                ],
+                timeout=600,
+                url=endpoint,
+                queue=h_queue,
+                kind="load",
+            )
+        else:
+            out_text = _run_target_lua(
+                t,
+                lua_jobs.SEND_APPEND,
+                [
+                    export_path.replace("\\", "/"),
+                    _json.dumps(clean_parts) if clean_parts is not None else "",
+                ],
+                timeout=600,
+                url=endpoint,
+                queue=h_queue,
+                kind="append",
+            )
+    except (studio_mod.StudioError, headless_mod.HeadlessError) as exc:
+        return {"status": "error", "error": str(exc), "details": {"export_path": export_path}}
+
+    fields = lua_jobs.fields(out_text)
+    if "refused" in fields:
+        return {
+            "status": "error",
+            "code": "SCENE_CONFLICT",
+            "error": str(fields["refused"]),
+            "details": {"export_path": export_path},
+        }
+    if mode == "new" and fields.get("loaded") != "true":
+        return {
+            "status": "error",
+            "error": f"Octane could not load {export_path}",
+            "details": {"export_path": export_path, "fields": fields},
+        }
+
+    imported = _parse_json_field(fields.get("imported_json"), [])
+    if not isinstance(imported, list):
+        imported = []
+    missing_raw = fields.get("missing_file") or []
+    missing_list = missing_raw if isinstance(missing_raw, list) else [missing_raw]
+    if missing_list:
+        warnings.append(f"Octane reported {len(missing_list)} missing file(s): {', '.join(missing_list[:5])}")
+
+    octane_project = str(fields.get("project") or (export_path if mode == "new" else ""))
+    scene_info = exp.get("scene_info") or {}
+
+    record = link_mod.save_link(
+        export_path=export_path,
+        method=m,
+        target=t,
+        into=mode,
+        max_file=str(scene_info.get("max_file") or ""),
+        octane_project=octane_project,
+        imported=imported,
+        fps=float(exp.get("fps") or 30.0),
+        start_frame=float(exp.get("start_frame") or 0.0),
+        frames=list(exp.get("frames") or [0, 0]),
+        url=endpoint,
+        queue=h_queue,
+        existing=existing_link,
+    )
+
+    result: dict[str, Any] = dict(record)
+    result["export"] = {
+        "path": export_path,
+        "bytes": int(exp.get("bytes") or 0),
+        "seconds": float(exp.get("seconds") or 0.0),
+        "baked": bool(exp.get("baked", False)),
+    }
+    result["octane"] = {
+        "target": t,
+        "into": mode,
+        "project": octane_project,
+        "items": _parse_int(fields.get("items") if mode == "new" else fields.get("items_after"), len(imported)),
+        "imported_count": len(imported),
+        "skipped_render_target": fields.get("skipped_render_target") == "true",
+        "render_target": fields.get("render_target") or "",
+        "time_start": _parse_float(fields.get("time_start"), 0.0),
+        "time_end": _parse_float(fields.get("time_end"), 0.0),
+        "missing": _parse_int(fields.get("missing"), 0),
+    }
+    if warnings:
+        result["warnings"] = warnings
+    return result
+
+
+# ---- Phase 3: render, job, cancel + GPU guard -------------------------------
+
+def _check_gpu_guard(gpus: Optional[Sequence[int]] = None) -> list[str]:
+    """Return reasons not to start an Octane render now (Max Octane viewport or busy GPU >= 40%)."""
+    reasons: list[str] = []
+    try:
+        vp = maxside.get_octane_viewport_state(client)
+        if vp and vp.get("window") == 1 and int(vp.get("render") or 0) > 0:
+            reasons.append(f"the Octane viewport in 3ds Max is rendering (render state {vp['render']})")
+    except Exception:
+        pass
+    reasons.extend(runner.busy_gpus(gpus=gpus, threshold=runner.BUSY_GPU_PERCENT))
+    return reasons
+
+
+@mcp.tool()
+def octane_render(
+    link: Union[dict, str],
+    frames: Any = None,
+    samples: int = 512,
+    size: Optional[List[int]] = None,
+    out_dir: Optional[str] = None,
+    image_format: str = "png8",
+    wait: float = 0.0,
+    allow_concurrent: bool = False,
+    target: Optional[str] = None,
+    max_seconds: int = 300,
+    prefix: Optional[str] = None,
+    gpus: Optional[List[int]] = None,
+) -> dict[str, Any]:
+    """Render frames from an Octane link (with GPU + Max Octane viewport check).
+
+    Checks that Max's Octane viewport is not rendering and GPU utilization is below 40%
+    unless allow_concurrent=True. Sequences default to target="headless" so 3ds Max
+    stays responsive; single frames default to the link's target.
+    """
+    import os
+
+    fmt = str(image_format or "png8").strip().lower()
+    if fmt not in headless_mod.FORMATS:
+        raise ValueError(f"image_format must be one of {headless_mod.FORMATS}, got {image_format!r}")
+    if samples <= 0:
+        raise ValueError(f"samples must be positive, got {samples!r}")
+
+    link_data = link_mod.load_link(link)
+    export_path = str(link_data.get("export_path") or "")
+    if not export_path or not os.path.isfile(export_path):
+        return {"status": "error", "code": "NOT_FOUND", "error": f"Export file not found: {export_path!r}"}
+
+    if frames is None:
+        raw_frames = link_data.get("frames")
+        if isinstance(raw_frames, list) and len(raw_frames) == 2:
+            frame_list = runner.expand_frames((raw_frames[0], raw_frames[1]))
+        else:
+            frame_list = [int(round(float(link_data.get("start_frame") or 0.0)))]
+    else:
+        frame_list = runner.expand_frames(frames)
+
+    chosen_target = _validate_target(target) if target else (
+        "headless" if len(frame_list) > 1 else _validate_target(str(link_data.get("target") or "studio"))
+    )
+
+    if not allow_concurrent:
+        reasons = _check_gpu_guard(gpus=gpus)
+        if reasons:
+            return {
+                "status": "error",
+                "code": "RENDER_BUSY",
+                "error": "Refused to start Octane render: " + "; ".join(reasons),
+                "hint": "Stop or close the Octane viewport / wait for the GPU, or pass allow_concurrent=True.",
+                "details": {"reasons": reasons},
+            }
+
+    use_size: Optional[tuple[int, int]] = None
+    if size is not None:
+        if len(size) != 2 or int(size[0]) <= 0 or int(size[1]) <= 0:
+            raise ValueError(f"size must be [width, height] with positive ints, got {size!r}")
+        use_size = (int(size[0]), int(size[1]))
+
+    use_prefix = prefix or str(link_data.get("name") or os.path.splitext(os.path.basename(export_path))[0])
+    use_out_dir = os.path.abspath(
+        out_dir or os.path.join(os.path.dirname(export_path), "renders", use_prefix)
+    )
+    fps = float(link_data.get("fps") or 30.0)
+    start_frame = float(link_data.get("start_frame") or 0.0)
+
+    if chosen_target == "headless":
+        h = headless_mod.Headless(link_data.get("queue") or headless_mod.QUEUE)
+        try:
+            h.ensure_ready(gpus=gpus, pump=client.pause)
+            st = h.status()
+            if st.get("job"):
+                return {
+                    "status": "error",
+                    "code": "RENDER_BUSY",
+                    "error": f"Headless Octane is busy with job {st['job']}; check octane_job or cancel it first.",
+                }
+            if _norm_path(str(st.get("project") or "")) != _norm_path(export_path):
+                loaded = h.load(export_path, pump=client.pause)
+                if not loaded.get("ok"):
+                    return {"status": "error", "error": f"Headless Octane could not load {export_path}: {loaded.get('text')}"}
+
+            first, last = frame_list[0], frame_list[-1]
+            step = (frame_list[1] - frame_list[0]) if len(frame_list) > 1 else 1
+            if step <= 0:
+                step = 1
+            job_id = h.render(
+                use_out_dir,
+                first,
+                last,
+                step=step,
+                size=use_size,
+                samples=int(samples),
+                max_seconds=int(max_seconds),
+                image_format=fmt,
+                prefix=use_prefix,
+                project=export_path,
+                fps=fps,
+                start_frame=start_frame,
+            )
+        except headless_mod.HeadlessError as exc:
+            return {"status": "error", "error": str(exc)}
+
+        if wait and float(wait) > 0:
+            h.wait(job_id, float(wait), pump=client.pause)
+            polled = h.poll(job_id)
+            return {
+                "status": "done" if polled["done"] else "running",
+                "target": "headless",
+                "job_id": job_id,
+                "queue": h.queue,
+                "out_dir": use_out_dir,
+                "frames": [first, last],
+                **polled,
+            }
+        return {
+            "status": "queued",
+            "target": "headless",
+            "job_id": job_id,
+            "queue": h.queue,
+            "out_dir": use_out_dir,
+            "frames": [first, last],
+            "samples": int(samples),
+            "image_format": fmt,
+        }
+
+    # target == "studio"
+    endpoint = link_data.get("url") or studio_mod.DEFAULT_URL
+    st_client = studio_mod.Studio(endpoint)
+    rendered: list[dict[str, Any]] = []
+    try:
+        for frame_num, img_path, secs in st_client.render(
+            use_out_dir,
+            frame_list,
+            fps=fps,
+            start_frame=start_frame,
+            size=use_size,
+            samples=int(samples),
+            max_seconds=int(max_seconds),
+            prefix=use_prefix,
+            image_format=fmt,
+        ):
+            rendered.append({"frame": int(frame_num), "path": img_path, "seconds": secs})
+    except studio_mod.StudioError as exc:
+        if rendered:
+            return {
+                "status": "partial",
+                "target": "studio",
+                "out_dir": use_out_dir,
+                "rendered": rendered,
+                "warnings": [str(exc)],
+            }
+        return {"status": "error", "error": str(exc)}
+
+    return {
+        "status": "done",
+        "target": "studio",
+        "out_dir": use_out_dir,
+        "frames": rendered,
+        "file": rendered[-1]["path"] if rendered else None,
+    }
+
+
+@mcp.tool()
+def octane_job(
+    job_id: str,
+    wait: float = 0.0,
+    queue: Optional[str] = None,
+) -> dict[str, Any]:
+    """Check progress or collect the result of a headless Octane job."""
+    h = headless_mod.Headless(queue or headless_mod.QUEUE)
+    if wait and float(wait) > 0:
+        h.wait(job_id, float(wait), pump=client.pause)
+    polled = h.poll(job_id)
+    return {
+        "job_id": job_id,
+        "state": h.job_state(job_id),
+        "queue": h.queue,
+        **polled,
+    }
+
+
+@mcp.tool()
+def octane_cancel(
+    job_id: Optional[str] = None,
+    queue: Optional[str] = None,
+) -> dict[str, Any]:
+    """Cancel a queued or running headless Octane job (default: currently running job)."""
+    h = headless_mod.Headless(queue or headless_mod.QUEUE)
+    cancelled_id = h.cancel(job_id)
+    return {
+        "cancelled": bool(cancelled_id),
+        "job_id": cancelled_id,
+        "queue": h.queue,
+    }
+
+
+# ---- Phase 4: compare (Max vs Octane and export vs export) ------------------
+
+@mcp.tool()
+def octane_compare(
+    link: Union[dict, str],
+    other: Optional[str] = None,
+) -> dict[str, Any]:
+    """Compare live 3ds Max vs Octane Standalone, or compare two .ocs export files.
+
+    When `other` is omitted: compares Max vs Octane across materials, lights, camera
+    and render target settings.
+    When `other` is a path to a second .ocs: runs a node-by-node export diff (reusing PowerOCS diff).
+    """
+    import json as _json
+    import os
+
+    # Export vs export mode when `other` is provided
+    if other is not None:
+        path_a = link if isinstance(link, str) and link.lower().endswith(".ocs") else str(
+            link_mod.load_link(link).get("export_path") or ""
+        )
+        if not path_a or not os.path.isfile(path_a):
+            return {"status": "error", "code": "NOT_FOUND", "error": f"First .ocs file not found: {path_a!r}"}
+        if not os.path.isfile(other):
+            return {"status": "error", "code": "NOT_FOUND", "error": f"Second .ocs file not found: {other!r}"}
+        return compare_mod.compare_exports(path_a, other)
+
+    link_data = link_mod.load_link(link)
+    t = _validate_target(str(link_data.get("target") or "studio"))
+    endpoint = link_data.get("url") or studio_mod.DEFAULT_URL
+    h_queue = link_data.get("queue") or headless_mod.QUEUE
+
+    try:
+        max_snap = maxside.inspect_max_scene(client)
+    except maxside.MaxOctaneError as exc:
+        return {"status": "error", "error": f"Could not inspect 3ds Max scene: {exc}"}
+
+    try:
+        oct_raw = _run_target_lua(
+            t,
+            lua_jobs.INSPECT_SCENE,
+            [],
+            timeout=60,
+            url=endpoint,
+            queue=h_queue,
+            kind="compare",
+        )
+        oct_snap = _json.loads(oct_raw.strip().splitlines()[-1])
+    except (studio_mod.StudioError, headless_mod.HeadlessError, ValueError, IndexError) as exc:
+        return {"status": "error", "error": f"Could not inspect Octane scene: {exc}"}
+
+    out = compare_mod.compare_max_and_octane(max_snap, oct_snap)
+    out["link_path"] = link_data.get("link_path")
+    out["method"] = link_data.get("method")
+    out["target"] = t
+    return out
+
+
+# ---- Phase 5: 3-way incremental sync (OCS links only) -----------------------
+
+@mcp.tool()
+def octane_sync(
+    link: Union[dict, str],
+    apply: bool = False,
+    remove: bool = False,
+) -> dict[str, Any]:
+    """Preview (apply=False) or apply (apply=True) Max changes into Octane (OCS links only).
+
+    Compares three versions: base (last sent), Max now (fresh OCS export), and Octane now.
+    Changes where Octane still holds the base value are applied; changes where Octane also
+    differs from base are reported as conflicts and Octane's value is preserved.
+    """
+    import json as _json
+    import os
+    import tempfile
+
+    link_data = link_mod.load_link(link)
+    if str(link_data.get("method") or "").lower() != "ocs":
+        return {
+            "status": "error",
+            "code": "BAD_PARAM",
+            "error": (
+                "Sync is supported on OCS links only; ORBX links cannot be diffed incrementally. "
+                "Re-send with mx.octane.send(method='orbx', link=link) instead."
+            ),
+        }
+
+    base_ocs = str(link_data.get("base_ocs") or "")
+    if not base_ocs or not os.path.isfile(base_ocs):
+        return {
+            "status": "error",
+            "code": "NOT_FOUND",
+            "error": f"Sync base .ocs not found at {base_ocs!r}; send the scene with method='ocs' first.",
+        }
+
+    t = _validate_target(str(link_data.get("target") or "studio"))
+    endpoint = link_data.get("url") or studio_mod.DEFAULT_URL
+    h_queue = link_data.get("queue") or headless_mod.QUEUE
+
+    # 1. Fresh OCS export from Max (into the link's export folder)
+    export_dir = os.path.dirname(os.path.abspath(str(link_data.get("export_path") or base_ocs)))
+    try:
+        fresh = maxside.export_ocs(client, path=export_dir, overwrite=False)
+    except maxside.MaxOctaneError as exc:
+        return {"status": "error", "error": str(exc)}
+    fresh_path = str(fresh["path"])
+
+    # 2. Read live Octane scene XML via EXPORT_SG_XML to a temp file
+    with tempfile.TemporaryDirectory(prefix="maxmcp_oct_sync_") as tmp_dir:
+        oct_xml_path = os.path.join(tmp_dir, "octane_now.ocs")
+        try:
+            _run_target_lua(
+                t,
+                lua_jobs.EXPORT_SG_XML,
+                [oct_xml_path.replace("\\", "/")],
+                timeout=120,
+                url=endpoint,
+                queue=h_queue,
+                kind="export_xml",
+            )
+        except (studio_mod.StudioError, headless_mod.HeadlessError) as exc:
+            return {"status": "error", "error": f"Could not read live Octane scene: {exc}"}
+
+        base_scene = ocs_mod.Scene(base_ocs)
+        max_scene = ocs_mod.Scene(fresh_path)
+        oct_scene = ocs_mod.Scene(oct_xml_path)
+
+        plan = sync_mod.plan_sync(base_scene, max_scene, oct_scene)
+
+        if not apply:
+            return {
+                "status": "preview",
+                "applied": [],
+                "planned": [
+                    {k: v for k, v in ch.items() if k != "spec"}
+                    for ch in plan["changes"]
+                ],
+                "conflicts": plan["conflicts"],
+                "added": plan["added"],
+                "removed": plan["removed"],
+                "skipped": plan["skipped"],
+                "fresh_ocs": fresh_path,
+                "base_ocs": base_ocs,
+            }
+
+        # Before calling importFromFile for any added nodes, scan fresh_path for missing assets!
+        if plan["added"]:
+            missing_assets = ocs_mod.scan_missing_files(fresh_path)
+            if missing_assets:
+                for add_item in plan["added"]:
+                    plan["skipped"].append({
+                        "node": add_item["node"],
+                        "type": add_item["type"],
+                        "pin": None,
+                        "reason": f"not imported: {len(missing_assets)} referenced file(s) missing in fresh export",
+                    })
+                plan["added"] = []
+
+        # 3. Apply non-atomically in Octane
+        plan_path = os.path.join(tmp_dir, "sync_plan.json")
+        runner.write_json(plan_path, {
+            "fresh_ocs": fresh_path.replace("\\", "/"),
+            "changes": plan["changes"],
+            "added": plan["added"],
+            "removed": plan["removed"],
+            "remove": bool(remove),
+        })
+        try:
+            apply_raw = _run_target_lua(
+                t,
+                lua_jobs.SYNC_APPLY,
+                [plan_path.replace("\\", "/")],
+                timeout=300,
+                url=endpoint,
+                queue=h_queue,
+                kind="sync",
+            )
+            apply_res = _json.loads(apply_raw.strip().splitlines()[-1])
+        except (studio_mod.StudioError, headless_mod.HeadlessError, ValueError, IndexError) as exc:
+            return {"status": "error", "error": f"Failed applying sync in Octane: {exc}"}
+
+    applied = apply_res.get("applied") or []
+    added_done = apply_res.get("added") or []
+    removed_done = apply_res.get("removed") or []
+    all_skipped = list(plan["skipped"]) + list(apply_res.get("skipped") or [])
+    conflicts = plan["conflicts"]
+
+    # Update base.ocs for synced nodes while preserving conflicted nodes' old base
+    conflict_nodes = {(c["node"], c["type"]) for c in conflicts}
+    sync_mod.update_base_ocs(base_ocs, fresh_path, conflict_nodes)
+
+    overall_status = "partial" if (conflicts or all_skipped) else "ok"
+    out: dict[str, Any] = {
+        "status": overall_status,
+        "applied": applied,
+        "added": added_done,
+        "removed": removed_done if remove else [],
+        "removed_in_max": plan["removed"],
+        "conflicts": conflicts,
+        "skipped": all_skipped,
+        "fresh_ocs": fresh_path,
+        "base_ocs": base_ocs,
+    }
+    if conflicts:
+        out["warnings"] = [f"{len(conflicts)} conflict(s) preserved Octane's value"]
+    return out

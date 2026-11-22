@@ -6,6 +6,7 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- **`mx.octane` bridge for Octane Standalone** (`maxmcp/tools/octane/`): send the 3ds Max scene to Octane Studio (via Otoy's MCP) or a managed headless `octane-cli` job server (`orbx` default, `ocs` PowerOCS option) with `into="new"` / `into="append"` and `discard` / missing-file / file-lock safety guards, compare Max vs Octane or export vs export, run incremental 3-way sync on OCS links preserving Octane edits on conflict, and queue/poll/cancel renders with GPU and Max Octane viewport checks.
 - **`render_setup` builds for Arnold**: rectangle, disk, sphere and cylinder Arnold Lights, a skydome HDRI with an Arnold image map, a sun (Sun Positioner with Physical Sun & Sky), the Physical camera and Camera (AA) samples with draft, preview and final levels.
 - **`agent_viewport(action="render", mode="arnold")`** switches on Arnold's GPU viewport renderer in the agent view only; captures read its image. `shaded` switches it off.
 - **`agent_viewport(action="render", mode="octane_vfb")`** opens Octane's viewer locked to the agent view as a quick preview (256 samples, denoised; both restored on stop). A capture after the agent view moved locks the viewer to the new view first, and `converged` turns true when the viewer reports done. `capture_screen` takes `target="octane_vfb"`.
