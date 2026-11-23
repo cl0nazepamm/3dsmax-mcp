@@ -43,6 +43,9 @@ bool ownsCoronaVFB = false;
 // Arnold's GPU viewport (MAXtoA) has no per-view query: the agent knows it
 // switched it on in the owned view until it switches it off or the scene changes.
 bool ownsArnold = false;
+bool arnoldFilterActive = false;
+std::string arnoldFilterPrevEnabled = "false";
+std::string arnoldFilterPrevRenderable = "true";
 bool ownsOctane = false;    // the agent opened Octane's viewer (see BeginOctaneLock)
 void CancelOctaneLock();
 HWND OctaneViewer();
@@ -208,7 +211,7 @@ void SceneChanged(void*, NotifyInfo*) {
     // settings through potentially reused handles after a load/reset.
     StopLeaseWatch();
     CancelOctaneLock();
-    ownsVFB=false; ownsCoronaVFB=false; ownsArnold=false; ownsOctane=false; previewStarted=false; previewRenderer=0; addedDenoiser=0;
+    ownsVFB=false; ownsCoronaVFB=false; ownsArnold=false; arnoldFilterActive=false; ownsOctane=false; previewStarted=false; previewRenderer=0; addedDenoiser=0;
     previewProperties.clear(); previousElementsActive.clear(); previousDenoiserLayerActive.clear();
 }
 void RequireMainThread() {
@@ -368,14 +371,58 @@ void StopOctane() {
 }
 
 // MAXtoA's viewport renderer acts on the active view: on()/off() run only while
-// the owned view is active, so the user's views never switch.
+// the owned view is active, so the user's views never switch. While Arnold renders
+// in AGENT VIEWPORT, gate Max's per-viewport filter on the owned view only so
+// Nitrous gizmos, light/camera icons and helpers do not overlay the Arnold image.
 bool ArnoldInstalled() {
     return RunMAXScript("(globalVars.isGlobal #MAXtoAViewportOps and MAXtoAViewportOps != undefined) as string")=="true";
 }
+void EnableArnoldFilter() {
+    if(arnoldFilterActive || viewID < 0) return;
+    const std::string vid = std::to_string(viewID + 1);
+    const std::string prev = RunMAXScript(
+        "(if (globalVars.isGlobal #ViewportFilter and ViewportFilter != undefined) then ("
+        "local prevId = ViewportFilter.ViewportID; "
+        "ViewportFilter.ViewportID = " + vid + "; "
+        "local s = (ViewportFilter.Enabled as string) + \" \" + (ViewportFilter.ShowRenderable as string); "
+        "ViewportFilter.Enabled = true; "
+        "ViewportFilter.ShowRenderable = false; "
+        "ViewportFilter.CategoriesShowNone(); "
+        "ViewportFilter.ViewportID = prevId; s) else \"\")");
+    if(!prev.empty()) {
+        std::istringstream iss(prev);
+        std::string en, sr;
+        if(iss >> en >> sr) {
+            arnoldFilterPrevEnabled = (en == "true") ? "true" : "false";
+            arnoldFilterPrevRenderable = (sr == "true") ? "true" : "false";
+            arnoldFilterActive = true;
+        }
+    }
+}
+void RestoreArnoldFilter() {
+    if(!arnoldFilterActive) return;
+    arnoldFilterActive = false;
+    if(viewID < 0) return;
+    const std::string vid = std::to_string(viewID + 1);
+    try {
+        RunMAXScript(
+            "(if (globalVars.isGlobal #ViewportFilter and ViewportFilter != undefined) do ("
+            "local prevId = ViewportFilter.ViewportID; "
+            "ViewportFilter.ViewportID = " + vid + "; "
+            "ViewportFilter.CategoriesShowAll(); "
+            "ViewportFilter.ShowRenderable = " + arnoldFilterPrevRenderable + "; "
+            "ViewportFilter.Enabled = " + arnoldFilterPrevEnabled + "; "
+            "ViewportFilter.ViewportID = prevId); \"ok\")");
+    } catch(...) {}
+}
 void SetArnold(bool on) {
     ActivateOwnedView activation;
-    if(RunMAXScript(std::string("(MAXtoAViewportOps.")+(on ? "on" : "off")+"()) as string")!="true")
+    if(on) EnableArnoldFilter();
+    if(RunMAXScript(std::string("(MAXtoAViewportOps.")+(on ? "on" : "off")+"()) as string")!="true") {
+        if(on) RestoreArnoldFilter();
         throw std::runtime_error(std::string("Arnold did not switch its viewport renderer ")+(on ? "on" : "off"));
+    }
+    if(!on) RestoreArnoldFilter();
     ownsArnold=on;
 }
 
@@ -525,6 +572,7 @@ void StopOwnedRender() {
     if(state.gpu) ToggleVRay(1,false);
     if(state.arnold) SetArnold(false);
     ownsArnold=false;
+    RestoreArnoldFilter();
     StopOctane();
     RestorePreviewSettings();
     ++generation;
@@ -686,6 +734,7 @@ public:
     void Display(TimeValue, ViewExp* view, int) override {
         if (!view || view->GetViewID() != viewID || !Panel()) return;
         ++draws;
+        if (ownsArnold) return;
         auto* gw = view->getGW();
         if (!gw) return;
         gw->setColor(TEXT_COLOR, 0.25f, 0.9f, 1.0f);
