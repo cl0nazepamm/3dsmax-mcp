@@ -45,7 +45,8 @@ MAXScript pitfalls.
 
 ### Lighting and rendering
 - Read the `notes` in `mx.render_setup()` once per renderer before lighting: they hold what differs (which units exist, how the sun is placed, what a kind cannot do).
-- An over- or underexposed frame is fixed on the camera or the lights, then rendered again in the same call.
+- Use real photometric units (`lm`, `cd`, `nits` or `preset="led_bulb"|"studio_key"|...`) on lights and `ev` (EV100, `"auto"`, or `"sunny"|"overcast"|"studio"|"interior"|...`) + `white_balance` (K) on the camera so exposure matches across V-Ray, Arnold, Octane, FStorm, Corona and ART.
+- An over- or underexposed frame is fixed on the camera (`ev` or `exposure_comp`) rather than distorting physical light intensities, then rendered again in the same call.
 - Octane Standalone bridge: use `mx.octane.send()` (`method="orbx"` default, `nodes`/`layers` for selective geo export, loads into a clean `.ocs` workspace as a `GT_REFERENCE` node by default; `"ocs"` opt-in for iterative 3-way `mx.octane.sync()`), `mx.octane.compare()`, `mx.octane.status()`, and `mx.octane.render()` / `job()` / `cancel()`. Pass `into="append"` only when asked to keep the open Studio scene, and `discard=True` only after the user agrees to replace an open project.
 
 ### Viewport

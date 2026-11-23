@@ -45,18 +45,24 @@ def render_setup(
                "intensity": 800, "unit": "lm", "kelvin": 2700}]
           kind: rectangle (width, height), disk (radius), sphere (radius), cylinder (radius,
           length), point. position, and aim_at or direction for the flat and tube shapes.
-          Color is kelvin or rgb (linear, in the rendering space). Also enabled,
-          cast_shadows, visible, double_sided where the renderer has them.
+          Color is kelvin or rgb (linear, in the rendering space). Optional preset="led_bulb"|
+          "incandescent"|"halogen"|"studio_key"|"cinema_hmi"|"candle"|"monitor"|... sets real
+          lumens/nits and Kelvin. Also enabled, cast_shadows, visible, double_sided where supported.
       sun={"elevation": 40, "azimuth": 220}       degrees above the horizon, and clockwise
                                                   from +Y (north) toward +X (180, south,
                                                   when omitted); or direction. One of the
                                                   two given alone keeps the other.
-                                                  intensity is a multiplier (1 = the
-                                                  renderer's physical sun).
+                                                  intensity is a multiplier (1 = physical sun).
       environment={"path": "C:/hdri/sky.exr", "intensity": 1, "rotation": 90}
                                                   an EXR or HDR lighting the scene;
                                                   replace=True to replace another one
-      camera={"name": "Cam", "position": [300, -400, 150], "aim_at": [0, 0, 100], "fov": 55}
+      camera={"name": "Cam", "position": [300, -400, 150], "aim_at": [0, 0, 100], "fov": 55,
+              "ev": 14.7, "white_balance": 5600}
+          ev (EV100): number, "auto", or named preset ("sunny", "overcast", "studio", "office",
+          "interior", "dusk"); or give iso, f_number and shutter (s) / shutter_speed (1/s), plus
+          optional exposure_comp (stops). All renderers share the same EV100 sensor calibration
+          (pixel = L / (1.2 * 2^EV100)). Creating a camera without ev auto-exposes from the
+          call's sun/lights so frames do not blow out.
       render={"camera": "Cam", "size": [1280, 720]}
                                                   renders that camera (the active viewport
                                                   when no camera is given) to a JPG and
@@ -70,10 +76,9 @@ def render_setup(
     is Sun_<preset> (Sun_octane); the reply's name and notes say so.
 
     intensity: give unit (lm, cd, nits, W, or renderer for the renderer's own number); it
-    defaults to the kind's unit. A unit the renderer lacks is converted when the shape
-    defines it and the reply says so; otherwise the call fails naming the units it takes.
-    For one script on several renderers: intensity={"lm": 800, "fstorm": 30} uses the
-    first entry (a unit or a preset id) the active renderer takes.
+    defaults to 1500 lm on all area/point lights (converted through the emitter's shape and
+    measured per-renderer calibration). For one script with explicit per-renderer overrides:
+    intensity={"lm": 800, "fstorm": 30} uses the first entry the active renderer takes.
     native={"parameter": value} writes any other parameter of the object by its own name.
     Distances are scene units unless distance_unit is mm, cm, m, in or ft.
 

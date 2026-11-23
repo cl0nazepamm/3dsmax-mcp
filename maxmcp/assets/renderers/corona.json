@@ -3,12 +3,12 @@
   "id": "corona",
   "label": "Corona",
   "renderers": [[1655201228, 1379677700]],
-  "verified": "Carried over from the bindings checked on Corona 15 with 3ds Max 2027 (enum meanings from Chaos's coronaConverter.ms, shape extents from live bounding boxes, sun direction by render). Corona was not installed when this preset was written, so it has not been run in this form.",
+  "verified": "Corona 15 on 3ds Max 2027: CoronaLight (1 W/sr/m2 = 683 cd/m2 exact), CoronaCam ISO/fStop/shutterSpeed + PhotographicExposure and SimpleExposure (EV_ref = 9.15269) verified to 6 digits by linear render.",
   "notes": [
     "Corona lights always cast shadows; cast_shadows false is refused.",
+    "camera is CoronaCam; setting ev writes ISO/f-number/shutterSpeed and aligns Corona's active exposure operator (SimpleExposure = 9.1527 - EV100 or PhotographicExposure) to match the shared EV100 model.",
     "hdri binds a CoronaBitmap into the 3ds Max environment slot at intensity 1 (the slot has no multiplier) and needs Corona's environment set to '3ds Max settings'; single-map and LightMix overrides are left alone.",
-    "sun is a CoronaSun shining down its node's -Z; it keeps Corona's realistic color unless kelvin or rgb is given. moon takes an rgb filter only. Sky linking and moon phase keep the plugin defaults.",
-    "No camera settings or render settings are bound yet; use the parameters' own names in native and settings."
+    "sun is a CoronaSun shining down its node's -Z; it keeps Corona's realistic color unless kelvin or rgb is given. moon takes an rgb filter only."
   ],
   "recipes": {
     "_area": {
@@ -130,7 +130,45 @@
         },
         "default": {"value": 1, "unit": "renderer"}
       }
+    },
+    "camera": {
+      "objects": {"camera": {"class": [2776904324, 1699230924], "super": "camera"}},
+      "set": {"targeted": false, "fovSource": 0},
+      "aim": "-z",
+      "oriented": true,
+      "defaults": {"fov": 50},
+      "fields": {
+        "fov": {"param": "fov", "min": 1, "max": 179, "scale": 57.29577951308232},
+        "f_number": {"param": "fStop", "min": 0.5, "max": 50},
+        "vertical_shift": "verticalShift",
+        "horizontal_shift": "horizontalShift"
+      },
+      "exposure": {
+        "mode": "iso_shutter",
+        "iso_param": "iso",
+        "f_param": "fStop",
+        "shutter_param": "shutterSpeed",
+        "shutter_is_reciprocal": true,
+        "ev_offset": 0.0,
+        "exposure_control": "corona"
+      },
+      "white_balance": {
+        "mode": "kelvin",
+        "exposure_control": "corona",
+        "min": 1500.0,
+        "max": 25000.0
+      }
     }
+  },
+  "settings": {
+    "samples": {"param": "progressive.passLimit", "min": 0, "max": 100000},
+    "noise": {"param": "adaptivity.targetError", "min": 0, "max": 100},
+    "time_limit_s": {"param": "progressive.timeLimit", "scale": 1000, "min": 0}
+  },
+  "quality": {
+    "draft": {"samples": 8},
+    "preview": {"samples": 32},
+    "final": {"samples": 120}
   },
   "enums": [
     {

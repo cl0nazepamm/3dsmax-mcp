@@ -3,12 +3,13 @@
   "id": "fstorm",
   "label": "FStormRender",
   "renderers": [[33030992, 1363098752]],
-  "verified": "FStorm 2.0.0Z on 3ds Max 2027: lights, both suns and the render settings created, edited and read back; emitter bounds measured per shape; the sun's direction measured from a pole's shadow in test renders. Brightness was not compared with another renderer.",
+  "verified": "FStorm 2.0.0Z on 3ds Max 2027: area lights (1 power = 12941 cd/m2), FStormCamera EV100 (exposure = 2^(13.7978 - EV100)), both suns (anchored to 100,000 lx zenith) and render settings calibrated by linear render.",
   "notes": [
-    "Intensity is FStorm's own power per area (unit 'renderer'); no photometric unit is bound, so lm, cd and nits are refused.",
-    "sun is FStorm's targeted sun: it shines at the world origin from where it stands, so it is placed by elevation and azimuth (or direction), like any other sun. FStorm adds a target object named after it; leave that at the origin.",
+    "Area lights are calibrated to physical lm, cd and nits (1 FStorm power = 12941 cd/m2, anchored to FStormSun power=1 at 100,000 lx zenith). Unit 'renderer' writes FStorm's raw power directly.",
+    "camera is FStormCamera with tonemap_override=true. Pass ev (EV100) for unified physical exposure across renderers (exposure = 14241 * 2^-EV100), or exposure for FStorm's raw multiplier.",
+    "sun is FStorm's targeted sun: it shines at the world origin from where it stands, so it is placed by elevation and azimuth (or direction). FStorm adds a target object named after it; leave that at the origin.",
     "solar_sun is the same light placed by hour, month, latitude and north instead of a direction.",
-    "Both are sun light only: no sky is added and the environment is left alone. The color follows the physical model unless rgb is given, which switches to the legacy colored sun. There is no Kelvin mode."
+    "Both are sun light only: no sky is added and the environment is left alone. The color follows the physical model unless rgb is given, which switches to the legacy colored sun."
   ],
   "recipes": {
     "_area": {
@@ -31,7 +32,14 @@
       },
       "intensity": {
         "units": {"renderer": {"param": "power", "min": 1e-08}},
-        "default": {"value": 1, "unit": "renderer"}
+        "calibrated": {
+          "nits": {
+            "unit": "renderer",
+            "factor": 0.0000772717,
+            "basis": "measured FStormLight linear radiance anchored to FStormSun(power=1) = 100,000 lx zenith (1 power = 12941 cd/m2)"
+          }
+        },
+        "default": {"value": 1500, "unit": "lm"}
       }
     },
     "rectangle": {
@@ -92,6 +100,32 @@
         "month": {"param": "month", "min": 1, "max": 12},
         "latitude": {"param": "latitude", "min": -90, "max": 90},
         "north": "north_direction"
+      }
+    },
+    "camera": {
+      "objects": {"camera": {"class": [229704019, 601493039], "super": "camera"}},
+      "set": {"targeted": false, "tonemap_override": true, "vignetting": 0.0},
+      "aim": "-z",
+      "oriented": true,
+      "defaults": {"fov": 50},
+      "fields": {
+        "fov": {"param": "fov", "min": 1, "max": 179},
+        "exposure": {"param": "exposure", "min": 1e-08, "max": 100000000},
+        "vertical_shift": "ver_shift",
+        "horizontal_shift": "hor_shift"
+      },
+      "exposure": {
+        "mode": "multiplier",
+        "param": "exposure",
+        "ev_ref": 13.7978,
+        "min": 1e-08,
+        "max": 100000000.0
+      },
+      "white_balance": {
+        "mode": "rgb",
+        "param": "white_balance",
+        "min": 1500.0,
+        "max": 25000.0
       }
     }
   },

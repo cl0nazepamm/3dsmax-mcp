@@ -3,19 +3,36 @@
   "id": "common",
   "label": "Shared by every renderer",
   "renderers": [],
-  "verified": "3ds Max 2027: a Physical camera created and moved through plugin_patch, fov read back in degrees.",
+  "verified": "3ds Max 2027: Physical camera created, moved, exposed in EV100 with Physical_Camera_Exposure_Control and white balance in Kelvin, read back via plugin_patch.",
   "notes": [],
   "recipes": {
     "camera": {
       "objects": {"camera": {"class": [1181315608, 686293133], "super": "camera"}},
-      "set": {"targeted": false, "specify_fov": true},
+      "set": {"targeted": false, "specify_fov": true, "vignetting_enabled": false},
       "aim": "-z",
       "oriented": true,
       "defaults": {"fov": 50},
       "fields": {
         "fov": {"param": "fov", "min": 1, "max": 179},
+        "f_number": {"param": "f_number", "min": 0.5, "max": 128},
         "vertical_shift": "vertical_shift",
         "horizontal_shift": "horizontal_shift"
+      },
+      "exposure": {
+        "mode": "ev",
+        "param": "exposure_value",
+        "with": {"exposure_gain_type": 1},
+        "ev_offset": 0.0,
+        "min": -20.0,
+        "max": 30.0,
+        "exposure_control": "physical"
+      },
+      "white_balance": {
+        "mode": "kelvin",
+        "param": "white_balance_kelvin",
+        "with": {"white_balance_type": 1},
+        "min": 1500.0,
+        "max": 25000.0
       }
     }
   },

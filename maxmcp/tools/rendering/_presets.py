@@ -82,10 +82,12 @@ BUILTIN_DIR = ASSETS / "renderers"
 COMMON = "common"
 SUPERCLASSES = {"light": 48, "camera": 32, "texmap": 3088, "material": 3072, "renderer": 3840}
 RECIPE_KEYS = {"objects", "match", "set", "aim", "oriented", "requires", "defaults", "fields", "intensity",
-               "environment", "guards", "notes", "distance_m"}
+               "exposure", "white_balance", "environment", "guards", "notes", "distance_m"}
 BINDING_KEYS = {"param", "with", "scale", "index", "count", "invert", "values", "min", "max", "fixed", "why",
                 "extensions"}
 AIMS = {"-z", "from_position", "none"}
+EXPOSURE_MODES = {"ev", "iso_shutter", "multiplier"}
+WB_MODES = {"kelvin", "rgb"}
 
 
 class PresetError(ValueError):
@@ -190,12 +192,33 @@ def _validate_recipe(where: str, recipe: dict[str, Any]) -> None:
             raise PresetError(f"{where}.intensity: needs units")
         for unit, binding in units.items():
             _check_binding(f"{where}.intensity.units.{unit}", binding)
+        for kind_key in ("calibrated", "approx"):
+            for unit, rule in (intensity.get(kind_key) or {}).items():
+                if rule.get("unit") not in units or not isinstance(rule.get("factor"), (int, float)) or not rule.get("basis"):
+                    raise PresetError(f"{where}.intensity.{kind_key}.{unit}: needs a native unit, a factor and a basis")
         default = intensity.get("default")
-        if default is not None and default.get("unit") not in units:
-            raise PresetError(f"{where}.intensity.default: its unit must be one of the units")
-        for unit, rule in (intensity.get("approx") or {}).items():
-            if rule.get("unit") not in units or not isinstance(rule.get("factor"), (int, float)) or not rule.get("basis"):
-                raise PresetError(f"{where}.intensity.approx.{unit}: needs a native unit, a factor and a basis")
+        if default is not None:
+            valid_units = set(units) | set(intensity.get("calibrated") or {}) | set(intensity.get("approx") or {})
+            if (set(units) | set(intensity.get("calibrated") or {})) & {"lm", "cd", "nits"}:
+                valid_units |= {"lm", "cd", "nits"}
+            if default.get("unit") not in valid_units:
+                raise PresetError(f"{where}.intensity.default: its unit must be one of the units")
+    exposure = recipe.get("exposure")
+    if exposure is not None:
+        if not isinstance(exposure, dict) or exposure.get("mode") not in EXPOSURE_MODES:
+            raise PresetError(f"{where}.exposure: mode must be one of {sorted(EXPOSURE_MODES)}")
+        if exposure["mode"] == "iso_shutter":
+            for req in ("iso_param", "f_param", "shutter_param"):
+                if not isinstance(exposure.get(req), str) or not exposure[req]:
+                    raise PresetError(f"{where}.exposure: iso_shutter needs {req}")
+        elif not isinstance(exposure.get("param"), str) or not exposure["param"]:
+            raise PresetError(f"{where}.exposure: needs param")
+    wb = recipe.get("white_balance")
+    if wb is not None:
+        if not isinstance(wb, dict) or wb.get("mode") not in WB_MODES:
+            raise PresetError(f"{where}.white_balance: mode must be one of {sorted(WB_MODES)}")
+        if "param" not in wb and "exposure_control" not in wb:
+            raise PresetError(f"{where}.white_balance: needs param or exposure_control")
     env = recipe.get("environment")
     if env is not None and (not isinstance(env, str) or not env.startswith("@") or env[1:] not in objects):
         raise PresetError(f"{where}.environment: names one of the objects as '@name'")

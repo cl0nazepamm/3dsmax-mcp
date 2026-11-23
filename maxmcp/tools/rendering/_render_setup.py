@@ -18,14 +18,15 @@ from typing import Any
 
 from ...core import jobs
 from ..inspection import _plugin_schema as api
+from . import _photometry as photo
 from . import _presets as presets
 
 # What a spec may say besides the recipe's own fields.
 ENGINE_KEYS = {"name", "kind", "position", "aim_at", "direction", "up", "elevation", "azimuth", "intensity",
-               "unit", "native", "replace", "sharing", "map"}
-UNIT_ALIASES = {"cd/m2": "nits", "cd/m²": "nits", "nit": "nits", "lumen": "lm", "lumens": "lm", "candela": "cd",
-                "candelas": "cd", "watt": "W", "watts": "W", "w": "W", "multiplier": "renderer", "x": "renderer"}
-PHOTOMETRIC = ("lm", "cd", "nits")
+               "unit", "preset", "ev", "ev100", "iso", "shutter", "shutter_speed", "exposure_comp",
+               "white_balance", "native", "replace", "sharing", "map"}
+UNIT_ALIASES = photo.UNIT_ALIASES
+PHOTOMETRIC = photo.PHOTOMETRIC_UNITS
 FLOATS = {"float", "worldUnits", "angle", "percent", "colorChannel"}
 INTS = {"int", "index", "radioIndex", "enum", "time"}
 VECTORS = {"point2": 2, "point3": 3, "color": 3, "point4": 4, "color4": 4}
@@ -84,30 +85,10 @@ def _unit(name: Any) -> str:
     return UNIT_ALIASES.get(name, UNIT_ALIASES.get(name.lower(), name))
 
 
-def photometric(value: float, source: str, target: str, kind: str, dims: dict[str, float]) -> float | None:
-    """`value` from one of lm / cd / nits to another for an ideal emitter of this shape.
-
-    A flat emitter (rectangle, disk) is one-sided and Lambertian, a sphere and a point
-    radiate evenly, a cylinder is a Lambertian tube. dims are in meters. None when the shape
-    gives no answer (a point has no area, so no luminance).
-    """
-    if source == target:
-        return value
-    if kind in ("rectangle", "disk"):
-        area = dims.get("width", 0) * dims.get("height", 0) if kind == "rectangle" else math.pi * dims.get("radius", 0) ** 2
-        lumens_per_candela = math.pi
-    elif kind == "sphere":
-        area, lumens_per_candela = math.pi * dims.get("radius", 0) ** 2, 4 * math.pi
-    elif kind == "cylinder":
-        area, lumens_per_candela = 2 * dims.get("radius", 0) * dims.get("length", 0), math.pi ** 2
-    elif kind == "point":
-        area, lumens_per_candela = 0.0, 4 * math.pi
-    else:
-        return None
-    if "nits" in (source, target) and area <= 0:
-        return None
-    candela = value / lumens_per_candela if source == "lm" else value * area if source == "nits" else value
-    return candela * lumens_per_candela if target == "lm" else candela / area if target == "nits" else candela
+def photometric(value: float, source: str, target: str, kind: str, dims: dict[str, float],
+                double_sided: bool = False) -> float | None:
+    """`value` from one of lm / cd / nits to another for an ideal emitter of this shape."""
+    return photo.convert_photometric(value, source, target, kind, dims, double_sided=double_sided)
 
 
 # ── Parameter values ─────────────────────────────────────────────
@@ -252,6 +233,19 @@ def recipe_params(recipe: dict[str, Any]) -> dict[str, set[str]]:
             add(binding["param"])
         for name in binding.get("with") or ():
             add(name)
+    exp = recipe.get("exposure")
+    if exp:
+        for key in ("param", "iso_param", "f_param", "shutter_param"):
+            if key in exp:
+                add(exp[key])
+        for name in exp.get("with") or ():
+            add(name)
+    wb = recipe.get("white_balance")
+    if wb:
+        if "param" in wb:
+            add(wb["param"])
+        for name in wb.get("with") or ():
+            add(name)
     return used
 
 
@@ -327,7 +321,41 @@ def decode(recipe: dict[str, Any], values: dict[str, dict[str, Any]], schemas: d
             if active and value is not None:
                 out["intensity"], out["unit"] = value, unit
                 break
+    exp = recipe.get("exposure")
+    if exp:
+        ev = _decode_exposure(recipe, exp, values, schemas)
+        if ev is not None:
+            out["ev"] = ev
+    wb = recipe.get("white_balance")
+    if wb and wb.get("mode") == "kelvin" and "param" in wb:
+        active, value = _field_read(recipe, wb, values, schemas)
+        if active and value is not None:
+            out["white_balance"] = value
     return out
+
+
+def _decode_exposure(recipe: dict[str, Any], exp: dict[str, Any], values: dict[str, dict[str, Any]],
+                     schemas: dict[str, dict[str, Any]]) -> float | None:
+    """Reference EV100 read back from a camera's native exposure parameters."""
+    mode = exp["mode"]
+    if mode == "ev":
+        active, val = _field_read(recipe, exp, values, schemas)
+        if active and isinstance(val, (int, float)):
+            return float(val) - float(exp.get("ev_offset", 0.0))
+        return None
+    if mode == "multiplier":
+        active, val = _field_read(recipe, exp, values, schemas)
+        if active and isinstance(val, (int, float)) and val > 0.0:
+            return float(exp["ev_ref"]) - math.log2(float(val))
+        return None
+    if mode == "iso_shutter":
+        ok_i, iso = _field_read(recipe, {"param": exp["iso_param"]}, values, schemas)
+        ok_f, fnum = _field_read(recipe, {"param": exp["f_param"]}, values, schemas)
+        ok_s, shut = _field_read(recipe, {"param": exp["shutter_param"]}, values, schemas)
+        if ok_i and ok_f and ok_s and iso and fnum and shut and iso > 0 and fnum > 0 and shut > 0:
+            t_sec = (1.0 / float(shut)) if exp.get("shutter_is_reciprocal") else float(shut)
+            return photo.ev100_from_camera(float(iso), float(fnum), t_sec) - float(exp.get("ev_offset", 0.0))
+    return None
 
 
 def matches(recipe: dict[str, Any], class_id: Any, values: dict[str, Any] | None = None) -> bool:
@@ -441,12 +469,15 @@ class Item:
 
 
 class Compiler:
-    def __init__(self, ctx: dict[str, Any], preset: dict[str, Any], unit: str = "scene") -> None:
+    def __init__(self, ctx: dict[str, Any], preset: dict[str, Any], unit: str = "scene",
+                 call_context: dict[str, Any] | None = None) -> None:
         self.ctx, self.preset = ctx, preset
         self.scale = distance_scale(unit, ctx)
+        self.call_context = call_context or {}
         self.schemas = Schemas()
         self.plan = Plan(ctx)
         self.items: list[Item] = []
+        self.post_exposure: list[dict[str, Any]] = []
 
     # -- existing objects -------------------------------------------------
 
@@ -508,6 +539,20 @@ class Compiler:
                         value = {"created": value["created"] + ":node"}
                 whole[target(name)] = (value, False)
 
+        # Expand named light source presets ("led_bulb", "studio_key", "candle", ...).
+        preset_name = spec.get("preset")
+        if preset_name is not None:
+            if not isinstance(preset_name, str) or preset_name.lower() not in photo.LIGHT_PRESETS:
+                fail("BAD_PARAM", f"Unknown light preset {preset_name!r}. Presets: {', '.join(sorted(photo.LIGHT_PRESETS))}.")
+            lp = photo.LIGHT_PRESETS[preset_name.lower()]
+            spec = dict(spec)
+            if spec.get("intensity") is None:
+                spec["intensity"] = lp["intensity"]
+                spec["unit"] = lp["unit"]
+            if spec.get("kelvin") is None and spec.get("rgb") is None and "kelvin" in fields:
+                spec["kelvin"] = lp["kelvin"]
+            item.spec = spec
+
         # A recipe may bind a placement word itself (a sun whose elevation is a parameter).
         given = {k: v for k, v in spec.items() if (k not in ENGINE_KEYS or k in fields) and v is not None}
         unknown = sorted(set(given) - set(fields))
@@ -567,9 +612,154 @@ class Compiler:
         if chosen is not None:
             bind(chosen[0], chosen[1], "intensity", False)
 
+        self._camera_exposure(item, creating, given, bind, whole, target)
+        self._camera_white_balance(item, bind)
+
         for name, value in (spec.get("native") or {}).items():
             whole[target(name)] = (value, False)
         return whole, partial
+
+    def _camera_exposure(self, item: Item, creating: bool, given: dict[str, Any], bind: Any,
+                         whole: dict[tuple[str, str], tuple[Any, bool]], target: Any) -> None:
+        """Lower unified EV100 / ISO / f_number / shutter camera exposure through recipe['exposure']."""
+        exp = item.recipe.get("exposure")
+        spec = item.spec
+        asked_ev = spec.get("ev") if spec.get("ev") is not None else spec.get("ev100")
+        asked_iso = spec.get("iso")
+        asked_shut = spec.get("shutter")
+        asked_shut_speed = spec.get("shutter_speed")
+        asked_comp = spec.get("exposure_comp")
+        has_photo_args = any(v is not None for v in (asked_ev, asked_iso, asked_shut, asked_shut_speed, asked_comp))
+        if exp is None:
+            if has_photo_args:
+                fail("UNSUPPORTED", f"{self.preset['label']} '{item.kind}' has no exposure binding.")
+            return
+        if not has_photo_args and not creating:
+            return
+        if not has_photo_args and creating and spec.get("exposure") is not None:
+            return  # caller explicitly gave the renderer's raw exposure multiplier
+
+        if asked_ev is not None and any(v is not None for v in (asked_iso, asked_shut, asked_shut_speed)):
+            fail("BAD_PARAM", "Give ev (or ev100) OR iso/shutter, not both.")
+        if asked_shut is not None and asked_shut_speed is not None:
+            fail("BAD_PARAM", "Give shutter (seconds) or shutter_speed (1/s), not both.")
+        if asked_ev is not None and spec.get("exposure") is not None:
+            fail("BAD_PARAM", "Give ev or exposure, not both.")
+
+        ev: float | None = None
+        if asked_ev is not None:
+            if isinstance(asked_ev, str):
+                key = asked_ev.strip().lower()
+                if key == "auto":
+                    ev, reason = self._auto_ev(item)
+                    item.notes.append(reason)
+                elif key in photo.EXPOSURE_PRESETS:
+                    ev = float(photo.EXPOSURE_PRESETS[key]["ev"])
+                    item.notes.append(f"exposure preset '{key}' -> EV100 {ev:g} ({photo.EXPOSURE_PRESETS[key]['label']})")
+                else:
+                    fail("BAD_PARAM", f"Unknown ev preset {asked_ev!r}. Use a number, 'auto', or one of: "
+                         f"{', '.join(sorted(photo.EXPOSURE_PRESETS))}.")
+            elif isinstance(asked_ev, (int, float)) and not isinstance(asked_ev, bool) and math.isfinite(asked_ev):
+                ev = float(asked_ev)
+            else:
+                fail("BAD_PARAM", "ev must be a finite number, 'auto', or a preset name.")
+        elif any(v is not None for v in (asked_iso, asked_shut, asked_shut_speed)):
+            iso = float(asked_iso) if asked_iso is not None else 100.0
+            fnum = float(given.get("f_number", 8.0))
+            if asked_shut is not None:
+                t_sec = float(asked_shut)
+            elif asked_shut_speed is not None:
+                if float(asked_shut_speed) <= 0.0:
+                    fail("BAD_PARAM", "shutter_speed must be positive (e.g. 125 for 1/125 s).")
+                t_sec = 1.0 / float(asked_shut_speed)
+            else:
+                t_sec = 1.0 / 125.0
+            try:
+                ev = photo.ev100_from_camera(iso, fnum, t_sec)
+            except ValueError as exc:
+                fail("BAD_PARAM", str(exc))
+        elif creating:
+            ev, reason = self._auto_ev(item)
+            item.notes.append(reason)
+
+        if ev is None:
+            return
+        if asked_comp is not None:
+            if isinstance(asked_comp, bool) or not isinstance(asked_comp, (int, float)) or not math.isfinite(asked_comp):
+                fail("BAD_PARAM", "exposure_comp is a number of stops.")
+            ev = ev - float(asked_comp)  # positive compensation brightens -> lower EV100
+
+        mode = exp["mode"]
+        if mode == "ev":
+            native_ev = ev + float(exp.get("ev_offset", 0.0))
+            lo = exp.get("min")
+            hi = exp.get("max")
+            if lo is not None and native_ev < lo:
+                native_ev = float(lo)
+                item.notes.append(f"camera EV clamped to renderer minimum {lo:g}")
+            elif hi is not None and native_ev > hi:
+                native_ev = float(hi)
+                item.notes.append(f"camera EV clamped to renderer maximum {hi:g}")
+            bind({k: exp[k] for k in ("param", "with") if k in exp}, native_ev, "ev", False)
+        elif mode == "multiplier":
+            mult = 2.0 ** (float(exp["ev_ref"]) - ev)
+            lo = exp.get("min")
+            hi = exp.get("max")
+            if lo is not None and mult < lo:
+                mult = float(lo)
+                item.notes.append(f"camera exposure multiplier clamped to renderer minimum {lo:g}")
+            elif hi is not None and mult > hi:
+                mult = float(hi)
+                item.notes.append(f"camera exposure multiplier clamped to renderer maximum {hi:g}")
+            bind({"param": exp["param"]}, mult, "ev", False)
+        elif mode == "iso_shutter":
+            iso = float(asked_iso) if asked_iso is not None else 100.0
+            fnum = float(given.get("f_number", 8.0))
+            t_sec = photo.shutter_from_ev100(ev + float(exp.get("ev_offset", 0.0)), iso, fnum)
+            shut_val = (1.0 / t_sec) if exp.get("shutter_is_reciprocal") else t_sec
+            shut_val = max(0.001, min(99999.0, shut_val))
+            whole[target(exp["iso_param"])] = (iso, True)
+            whole[target(exp["f_param"])] = (fnum, True)
+            whole[target(exp["shutter_param"])] = (shut_val, True)
+
+        if exp.get("exposure_control"):
+            self.post_exposure.append({"kind": exp["exposure_control"], "ev": ev, "preset": self.preset["id"]})
+
+    def _camera_white_balance(self, item: Item, bind: Any) -> None:
+        wb_val = item.spec.get("white_balance")
+        if wb_val is None:
+            return
+        rule = item.recipe.get("white_balance")
+        if rule is None:
+            fail("UNSUPPORTED", f"{self.preset['label']} '{item.kind}' has no white_balance binding.")
+        if isinstance(wb_val, bool) or not isinstance(wb_val, (int, float)) or not math.isfinite(wb_val):
+            fail("BAD_PARAM", "white_balance is a colour temperature in Kelvin (e.g. 5600 or 6500).")
+        kelvin = float(wb_val)
+        if "min" in rule and kelvin < rule["min"] or "max" in rule and kelvin > rule["max"]:
+            fail("BAD_PARAM", f"white_balance must be between {rule.get('min', 1000)} and {rule.get('max', 25000)} K.")
+        if rule.get("param"):
+            if rule["mode"] == "rgb":
+                rgb = photo.kelvin_to_linear_rgb(kelvin)
+                bind({"param": rule["param"]}, rgb, "white_balance", False)
+            else:
+                bind({k: rule[k] for k in ("param", "with") if k in rule}, kelvin, "white_balance", False)
+        if rule.get("exposure_control"):
+            self.post_exposure.append({"kind": rule["exposure_control"], "wb": kelvin, "preset": self.preset["id"]})
+
+    def _auto_ev(self, item: Item) -> tuple[float, str]:
+        aim = item.spec.get("aim_at")
+        subject_m = None
+        if isinstance(aim, (list, tuple)) and len(aim) == 3:
+            factor = self.scale * self.ctx.get("meters_per_unit", 0.01)
+            subject_m = [float(c) * factor for c in aim]
+        return photo.suggest_ev100(
+            sun=self.call_context.get("sun"),
+            lights=self.call_context.get("lights"),
+            environment=self.call_context.get("environment"),
+            subject_m=subject_m,
+            meters_per_unit=self.ctx.get("meters_per_unit", 0.01),
+            distance_scale=self.scale,
+        )
 
     def _intensity(self, item: Item, creating: bool, given: dict[str, Any]) -> tuple[Any, float] | None:
         """(unit binding, native value) for the item's intensity, or None when nothing is to be written."""
@@ -580,40 +770,61 @@ class Compiler:
                 fail("UNSUPPORTED", f"{self.preset['label']} '{item.kind}' has no intensity.")
             return None
         units, default = rule["units"], rule.get("default")
+        calibrated = rule.get("calibrated") or {}
         if asked is None:
             if spec.get("unit") is not None:
                 fail("BAD_PARAM", "unit needs an intensity.")
-            return (units[default["unit"]], default["value"]) if creating and default else None
-        if isinstance(asked, dict):
+            if not (creating and default):
+                return None
+            candidates = [(default["value"], _unit(default["unit"]))]
+        elif isinstance(asked, dict):
             # {"lm": 800, "fstorm": 30}: the first unit or preset id this renderer can take.
             candidates = [(value, default["unit"] if key == self.preset["id"] and default else _unit(key))
                           for key, value in asked.items()]
         else:
             candidates = [(asked, _unit(spec["unit"]) if spec.get("unit") is not None else (default or {}).get("unit"))]
         dims = self._dims_m(item, given)
+        double_sided = bool(given.get("double_sided", False))
         for value, unit in candidates:
             if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value) or value < 0:
                 fail("BAD_PARAM", "intensity is a number of zero or more.")
-            if unit == "renderer" and "renderer" not in units and default:
-                unit = default["unit"]  # 'renderer' always means the renderer's own number
+            if unit == "renderer" and "renderer" not in units:
+                if "W" in units:
+                    unit = "W"
+                elif default and default["unit"] in units:
+                    unit = default["unit"]
             if unit in units:
                 return units[unit], value
             for native in units:
                 if unit in PHOTOMETRIC and native in PHOTOMETRIC:
-                    converted = photometric(value, unit, native, item.kind, dims)
+                    converted = photometric(value, unit, native, item.kind, dims, double_sided=double_sided)
                     if converted is not None:
-                        item.notes.append(f"intensity {value:g} {unit} written as {converted:.6g} {native} "
-                                          f"(ideal {item.kind} emitter)")
+                        if asked is not None:
+                            item.notes.append(f"intensity {value:g} {unit} written as {converted:.6g} {native} "
+                                              f"(ideal {item.kind} emitter)")
                         return units[native], converted
+            if unit in calibrated:
+                cal = calibrated[unit]
+                native_val = value * cal["factor"]
+                if asked is not None:
+                    item.notes.append(f"intensity {value:g} {unit} calibrated to {native_val:.6g} {cal['unit']}")
+                return units[cal["unit"]], native_val
+            for cal_unit, cal in calibrated.items():
+                if unit in PHOTOMETRIC and cal_unit in PHOTOMETRIC:
+                    mid = photometric(value, unit, cal_unit, item.kind, dims, double_sided=double_sided)
+                    if mid is not None:
+                        native_val = mid * cal["factor"]
+                        if asked is not None:
+                            item.notes.append(f"intensity {value:g} {unit} ({mid:.6g} {cal_unit}) calibrated to "
+                                              f"{native_val:.6g} {cal['unit']}")
+                        return units[cal["unit"]], native_val
             approx = (rule.get("approx") or {}).get(unit)
             if approx:
                 item.notes.append(f"intensity {value:g} {unit} written as {value * approx['factor']:.6g} "
                                   f"{approx['unit']}, approximately: {approx['basis']}")
                 return units[approx["unit"]], value * approx["factor"]
-        offered = set(units) | set(rule.get("approx") or {})
-        # The photometric units convert into each other through the shape, but only into a
-        # photometric unit the renderer itself takes: an approximate one (Octane's lm) is no bridge.
-        if set(units) & set(PHOTOMETRIC):
+        offered = set(units) | set(calibrated) | set(rule.get("approx") or {})
+        if (set(units) | set(calibrated)) & set(PHOTOMETRIC):
             offered |= {"lm", "cd"} | (set() if item.kind == "point" else {"nits"})
         asked_units = ", ".join(str(unit) for _, unit in candidates)
         return fail("UNSUPPORTED", f"{self.preset['label']} '{item.kind}' takes intensity in {', '.join(sorted(offered))}, "
@@ -1028,10 +1239,18 @@ def describe() -> dict[str, Any]:
     for kind, recipe in preset["recipes"].items():
         needs = list(recipe.get("requires") or ())
         also = [name for name in sorted(recipe.get("fields") or {}) if name not in needs]
+        if recipe.get("exposure"):
+            also = sorted(set(also) | {"ev", "iso", "shutter", "exposure_comp"})
+        if recipe.get("white_balance"):
+            also = sorted(set(also) | {"white_balance"})
         parts = ([f"needs {', '.join(needs)}"] if needs else []) + ([f"takes {', '.join(also)}"] if also else [])
         rule = recipe.get("intensity")
         if rule:
-            units = sorted(rule["units"]) + [f"{unit} (approximate)" for unit in sorted(rule.get("approx") or {})]
+            cal = rule.get("calibrated") or {}
+            unit_set = set(rule["units"]) | set(cal)
+            if unit_set & set(PHOTOMETRIC):
+                unit_set |= {"lm", "cd"} | (set() if kind == "point" else {"nits"})
+            units = sorted(unit_set) + [f"{unit} (approximate)" for unit in sorted(rule.get("approx") or {})]
             default = rule.get("default")
             parts.append(f"intensity in {', '.join(units)}" + (f" (default {default['value']:g} {default['unit']})" if default else ""))
         place = recipe.get("aim", "none")
@@ -1043,6 +1262,8 @@ def describe() -> dict[str, Any]:
     out["kinds"] = kinds
     out["settings"] = sorted(preset.get("settings") or {})
     out["quality"] = sorted(preset.get("quality") or {})
+    out["exposure_presets"] = {k: v["ev"] for k, v in photo.EXPOSURE_PRESETS.items()}
+    out["light_presets"] = sorted(photo.LIGHT_PRESETS)
     if preset.get("notes"):
         out["notes"] = list(preset["notes"])
     schemas = Schemas()
@@ -1213,28 +1434,92 @@ def apply(*, renderer: str = "", quality: str = "", settings: dict[str, Any] | N
     return out
 
 
+def _sync_exposure_control(entries: list[dict[str, Any]]) -> list[str]:
+    """Ensure the scene's exposure control / tone-mapping operator honours the camera EV100."""
+    from ...server import client
+
+    notes: list[str] = []
+    # Merge multiple entries (e.g., ev + wb on the same camera) by kind.
+    merged: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        slot = merged.setdefault(entry["kind"], dict(entry))
+        slot.update(entry)
+
+    for kind, info in merged.items():
+        if kind == "physical":
+            script = (
+                "(local ec = sceneExposureControl.exposureControl; "
+                "local created = false; "
+                "if classof ec != Physical_Camera_Exposure_Control do ("
+                "ec = Physical_Camera_Exposure_Control(); "
+                "sceneExposureControl.exposureControl = ec; created = true); "
+                "ec.active = true; ec.use_physical_camera_controls = true; "
+                "if isProperty ec #use_global_ev do ec.use_global_ev = 0; "
+                "if created then \"activated\" else \"kept\")"
+            )
+            res = str(client.send_command(script, cmd_type="maxscript").get("result", ""))
+            if "activated" in res:
+                notes.append("activated Physical_Camera_Exposure_Control so Physical Camera EV100 takes effect")
+        elif kind == "corona":
+            parts = [
+                "(local r = renderers.current; if classof r == Corona do (",
+                "r.colorMap_enabled = true;",
+                "local op = r.colorMap_pipeline; local guard = 0;",
+                "while op != undefined and guard < 32 do (guard += 1;",
+            ]
+            if "ev" in info:
+                simple_ev = math.log2(photo.LUMENS_PER_WATT_555NM / photo.SATURATION_K) - float(info["ev"])
+                parts.append(
+                    f"if isProperty op #colorMappingOperator_simpleExposure do "
+                    f"(op.colorMappingOperator_simpleExposure = {simple_ev:.6f});"
+                )
+            if "wb" in info:
+                parts.append(
+                    f"if isProperty op #colorMappingOperator_colorTemperature do "
+                    f"(op.colorMappingOperator_colorTemperature = {float(info['wb']):.2f});"
+                )
+            parts.append(
+                "op = if isProperty op #colorMappingOperator_nextOperator then op.colorMappingOperator_nextOperator else undefined"
+                "); \"ok\"))"
+            )
+            client.send_command(" ".join(parts), cmd_type="maxscript")
+            if "ev" in info:
+                notes.append(f"aligned Corona tone mapping exposure to EV100 {float(info['ev']):g}")
+    return notes
+
+
 def _apply(ctx: dict[str, Any], preset: dict[str, Any], quality: str, settings: dict[str, Any] | None,
            asked: list[tuple[str, str, Any, int]], distance_unit: str) -> dict[str, Any]:
     """Compile the call against the active renderer and apply it as one plugin_patch."""
-    compiler = Compiler(ctx, preset, distance_unit)
+    call_context: dict[str, Any] = {
+        "lights": [spec for slot, _, spec, _ in asked if slot == "lights"],
+        "sun": next((spec for slot, _, spec, _ in asked if slot == "sun"), None),
+        "environment": next((spec for slot, _, spec, _ in asked if slot == "environment"), None),
+    }
+    compiler = Compiler(ctx, preset, distance_unit, call_context=call_context)
     out: dict[str, Any] = {"renderer": {"name": ctx["renderer"]["name"], "preset": preset["id"]}}
 
     wanted_settings: dict[str, Any] = {}
     if quality:
         wanted_settings.update((preset.get("quality") or {})[quality])
     wanted_settings.update(settings or {})
-    written = compiler.settings(wanted_settings)
 
     slots: list[str] = []  # where each item is reported, in the order they were added
     for slot, kind, spec, index in asked:
         compiler.add(kind, spec, index)
         slots.append(slot)
 
-    if compiler.plan.empty:
+    # On Arnold, Physical_Camera_Exposure_Control requires imagers not to be ignored.
+    if preset["id"] == "arnold" and any(e["kind"] == "physical" for e in compiler.post_exposure):
+        wanted_settings.setdefault("ignore_imagers", False)
+    written = compiler.settings(wanted_settings)
+
+    if compiler.plan.empty and not compiler.post_exposure:
         if written:
             out["settings"] = "unchanged"
         return out
-    applied = api.native("native:plugin_patch", compiler.plan.payload())
+    applied = api.native("native:plugin_patch", compiler.plan.payload()) if not compiler.plan.empty else {}
+    exposure_notes = _sync_exposure_control(compiler.post_exposure) if compiler.post_exposure else []
     resources = {r["id"]: r for r in applied.get("resources") or []}
     moved = {t["node_ref"]["name"]: t["matrix"] for t in applied.get("transforms") or []}
     schemas = compiler.schemas
@@ -1258,8 +1543,9 @@ def _apply(ctx: dict[str, Any], preset: dict[str, Any], quality: str, settings: 
         except Exception as exc:  # noqa: BLE001 - the change is committed and verified; only this report failed
             entry = {"kind": item.kind, "name": item.name, "committed": True, "read_error": str(exc)}
         entry["action"] = "created" if item.created else "updated"
-        if item.notes:
-            entry["notes"] = item.notes
+        notes = list(item.notes) + (exposure_notes if slot == "camera" else [])
+        if notes:
+            entry["notes"] = notes
         if slot == "lights":
             out.setdefault("lights", []).append(entry)
         else:

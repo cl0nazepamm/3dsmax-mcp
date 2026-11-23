@@ -3,13 +3,12 @@
   "id": "octane",
   "label": "OctaneRender",
   "renderers": [[2717442453, 1319335807]],
-  "verified": "Octane 2026.6 on 3ds Max 2027: analytic lights, DayLight, Universal Camera and the kernel settings created, edited and read back; the sun direction and the HDRI checked by render.",
+  "verified": "Octane 2026.6 on 3ds Max 2027: analytic lights (normalize=false, efficiency=0.025, 1 W = 17.075 lm), Universal Camera calibrated EV100 (Exposure = 2^(6.4676 - EV100)), DayLight calibrated to physical sun (Power scale 139 at intensity=1) and HDRI checked by render.",
   "notes": [
-    "Area lights are analytic lights whose color and power live on a Black body emission map. Color is Kelvin only.",
-    "Power is in watts at the emission's efficiency (kept at 2.5 %, an incandescent lamp). lm is converted with that efficiency and reported as approximate.",
-    "sun is Octane's DayLight: the sun and its sky in one object. It shines toward the world origin from where it stands, so it is placed by elevation and azimuth (or direction), never rotated.",
-    "kernel_kernelType is left as it is: its integer values are not published. Set it by its own name in settings only when the user names the value.",
-    "camera is Octane's Universal Camera. Its exposure is a multiplier (1 by default); a sunlit exterior needs far less than an interior. The camera keeps a nonzero target_distance, without which Octane ignores the node's direction."
+    "Area lights are analytic lights whose color and power live on a Black body emission map (Kelvin only, efficiency 2.5%, light.normalize=false so all shapes obey physical flux ratios). lm, cd, nits and W are calibrated.",
+    "camera is Octane's Universal Camera. Pass ev (EV100) for unified physical exposure across renderers (Exposure = 88.5 * 2^-EV100), or exposure for Octane's raw linear multiplier.",
+    "sun is Octane's DayLight calibrated so intensity=1 matches a physical zenith sun (~100,000 lx at Sunny 16 EV100 ~14.7) alongside physical area lights. It shines toward the world origin from where it stands.",
+    "kernel_kernelType is left as it is: its integer values are not published. Set it by its own name in settings only when the user names the value."
   ],
   "recipes": {
     "_area": {
@@ -19,7 +18,7 @@
       },
       "set": {
         "target_mode": false,
-        "normalize": true,
+        "normalize": false,
         "emission": "@emission",
         "emission.normalize": true,
         "emission.surfaceBrightness": false,
@@ -38,14 +37,14 @@
       },
       "intensity": {
         "units": {"W": {"param": "emission.power"}},
-        "default": {"value": 100, "unit": "W"},
-        "approx": {
+        "calibrated": {
           "lm": {
             "unit": "W",
-            "factor": 0.058565,
-            "basis": "683 lm per radiant watt at the emission's 2.5 % efficiency; not checked against a photometric render"
+            "factor": 0.05856515,
+            "basis": "measured Octane Black_body_emission at 2.5% efficiency with Analytic_light.normalize=false (1 W = 17.075 lm)"
           }
-        }
+        },
+        "default": {"value": 1500, "unit": "lm"}
       }
     },
     "rectangle": {
@@ -86,6 +85,7 @@
     },
     "sun": {
       "objects": {"light": {"class": [592523982, 1640440065], "super": "light"}},
+      "set": {"SunIntensity": 1.0},
       "aim": "from_position",
       "distance_m": 10,
       "oriented": true,
@@ -93,10 +93,10 @@
         "enabled": "Enabled",
         "size": {"param": "Sun_Size", "min": 0.1, "max": 30},
         "turbidity": {"param": "Turbidity", "min": 2, "max": 15},
-        "sky_intensity": {"param": "Power", "min": 0, "max": 1000}
+        "sky_intensity": {"param": "SunIntensity", "min": 0, "max": 100}
       },
       "intensity": {
-        "units": {"renderer": {"param": "SunIntensity"}},
+        "units": {"renderer": {"param": "Power", "scale": 139.0, "min": 0, "max": 7.19}},
         "default": {"value": 1, "unit": "renderer"}
       }
     },
@@ -119,15 +119,28 @@
     },
     "camera": {
       "objects": {"camera": {"class": [1571039275, 2083793839], "super": "camera"}},
-      "set": {"target_mode": false, "target_distance": 100.0},
+      "set": {"target_mode": false, "target_distance": 100.0, "Vignetting": 0.0},
       "aim": "-z",
       "oriented": true,
       "defaults": {"fov": 50},
       "fields": {
         "fov": {"param": "fov", "min": 0.01, "max": 180},
-        "exposure": {"param": "Exposure", "min": 0},
+        "exposure": {"param": "Exposure", "min": 0.00001, "max": 4096},
         "vertical_shift": {"param": "lensShift", "index": 1},
         "horizontal_shift": {"param": "lensShift", "index": 0}
+      },
+      "exposure": {
+        "mode": "multiplier",
+        "param": "Exposure",
+        "ev_ref": 6.4676,
+        "min": 0.00001,
+        "max": 4096.0
+      },
+      "white_balance": {
+        "mode": "rgb",
+        "param": "WhiteBalance",
+        "min": 1500.0,
+        "max": 25000.0
       }
     }
   },

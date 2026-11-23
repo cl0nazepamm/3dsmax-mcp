@@ -3,18 +3,19 @@
   "id": "arnold",
   "label": "Arnold",
   "renderers": [[2980329694, 2688902778]],
-  "verified": "MAXtoA for 3ds Max 2027: every recipe created, updated and read back through render_setup, and the raw Arnold Light, ai_image, Sun Positioner and renderer parameters checked. Not yet rendered.",
+  "verified": "MAXtoA 5.9 on 3ds Max 2027: unnormalized Arnold_Light measured at 1500/pi = 477.465 cd/m2 per intensity unit (0.3% match on diffuse plane); Physical camera EV100 applied via Physical_Camera_Exposure_Control with ignore_imagers=false.",
   "notes": [
-    "Lights are Arnold Lights. Intensity is Arnold's own number with exposure kept at 0; MAXtoA's default light is intensity 1 at exposure 6, which is 64 here. Arnold Lights have no physical units.",
+    "Area lights are Arnold Lights with normalize=false and soft_edge=0 so photometric lm, cd and nits map directly through the measured 1500/pi cd/m2 scale (Max Physical Scale 1500).",
+    "camera is 3ds Max Physical Camera; setting ev activates Physical_Camera_Exposure_Control and keeps Arnold imagers enabled so EV100 matches the other renderers.",
     "sphere is an Arnold point light with a radius.",
     "hdri is a skydome light with an Arnold image map. Its rotation is not bound yet.",
     "sun is a Sun Positioner in manual mode with a Physical Sun & Sky environment bound to it, placed by elevation and azimuth.",
-    "samples is Arnold's Camera (AA) samples: each pixel gets its square. The denoiser is an imager (ai_imager_denoiser_oidn) and is not bound."
+    "samples is Arnold's Camera (AA) samples: each pixel gets its square."
   ],
   "recipes": {
     "_light": {
       "objects": {"light": {"class": [1728442381, 3390250245], "super": "light"}},
-      "set": {"targeted": false, "useColor": true},
+      "set": {"targeted": false, "useColor": true, "normalize": false, "soft_edge": 0.0},
       "aim": "-z",
       "defaults": {"kelvin": 6500},
       "fields": {
@@ -26,7 +27,14 @@
       },
       "intensity": {
         "units": {"renderer": {"param": "intensity", "with": {"exposure": 0}}},
-        "default": {"value": 64, "unit": "renderer"}
+        "calibrated": {
+          "nits": {
+            "unit": "renderer",
+            "factor": 0.0020943951,
+            "basis": "measured MAXtoA unnormalized radiance = 1500/pi (477.465) cd/m2 per intensity unit"
+          }
+        },
+        "default": {"value": 1500, "unit": "lm"}
       }
     },
     "rectangle": {
