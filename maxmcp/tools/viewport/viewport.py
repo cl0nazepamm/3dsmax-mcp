@@ -94,7 +94,8 @@ def agent_viewport(
     zoom | ray | pick | project | render | capture | stop_capture.
     open reserves an unused floating panel once.
     render requires mode=shaded|arnold|octane_vfb|vray_ipr|vray_vfb|corona_vfb. arnold
-    switches on Arnold's GPU viewport renderer (MAXtoA) in the agent view only, with the
+    switches on Arnold's GPU viewport renderer (MAXtoA) in the agent view only (Arnold must be
+    the production renderer), with the
     user's Arnold Viewport settings (device, resolution divisor), enabling the per-viewport
     filter on the agent view so viewport gizmos/overlays stay hidden until stopped. octane_vfb opens
     Octane's viewer locked to the agent view, as a quick preview (256 samples, denoised;

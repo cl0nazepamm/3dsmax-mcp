@@ -386,7 +386,7 @@ void EnableArnoldFilter() {
         "ViewportFilter.ViewportID = " + vid + "; "
         "local s = (ViewportFilter.Enabled as string) + \" \" + (ViewportFilter.ShowRenderable as string); "
         "ViewportFilter.Enabled = true; "
-        "ViewportFilter.ShowRenderable = false; "
+        "ViewportFilter.ShowRenderable = true; "
         "ViewportFilter.CategoriesShowNone(); "
         "ViewportFilter.ViewportID = prevId; s) else \"\")");
     if(!prev.empty()) {
@@ -420,7 +420,7 @@ void SetArnold(bool on) {
     if(on) EnableArnoldFilter();
     if(RunMAXScript(std::string("(MAXtoAViewportOps.")+(on ? "on" : "off")+"()) as string")!="true") {
         if(on) RestoreArnoldFilter();
-        throw std::runtime_error(std::string("Arnold did not switch its viewport renderer ")+(on ? "on" : "off"));
+        throw std::runtime_error(std::string("Arnold did not switch its viewport renderer ")+(on ? "on (it needs Arnold as the production renderer)" : "off"));
     }
     if(!on) RestoreArnoldFilter();
     ownsArnold=on;
