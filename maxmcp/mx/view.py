@@ -15,7 +15,9 @@ __all__ = [
     "orbit",
     "zoom",
     "pan",
+    "viewport_render",
     "viewport_capture",
+    "viewport_stop_capture",
     "pick",
     "viewport_status",
     "release_viewport",
@@ -113,6 +115,11 @@ def pan(x: float, y: float) -> Any:
     return call("agent_viewport", action="pan", x=x, y=y)
 
 
+def viewport_render(mode: str) -> Any:
+    """agent_viewport render: start/switch live preview (octane_vfb|arnold|vray_ipr|vray_vfb|corona_vfb) or shaded to stop."""
+    return call("agent_viewport", action="render", mode=mode)
+
+
 def viewport_capture(crop: Sequence[int] | None = None, capture_method: str | None = None) -> Any:
     """agent_viewport capture: the agent panel or its visible VFB; result["capture"]["file"] is the image.
 
@@ -121,6 +128,16 @@ def viewport_capture(crop: Sequence[int] | None = None, capture_method: str | No
     return call(
         "agent_viewport",
         action="capture",
+        crop=_plain(crop),
+        capture_method=capture_method,
+    )
+
+
+def viewport_stop_capture(crop: Sequence[int] | None = None, capture_method: str | None = None) -> Any:
+    """agent_viewport stop_capture: save the current preview image, then stop the owned preview."""
+    return call(
+        "agent_viewport",
+        action="stop_capture",
         crop=_plain(crop),
         capture_method=capture_method,
     )

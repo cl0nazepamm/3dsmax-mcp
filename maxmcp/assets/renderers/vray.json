@@ -79,6 +79,33 @@
         "default": {"value": 1, "unit": "renderer"}
       }
     },
+    "emitter": {
+      "objects": {"material": {"class": [2093950526, 1062943161], "super": "material"}},
+      "set": {"compensate_exposure": false, "texmap_on": false, "color": [1.0, 1.0, 1.0]},
+      "defaults": {"double_sided": false},
+      "fields": {"rgb": "color", "double_sided": "twoSided"},
+      "intensity": {
+        "units": {"renderer": {"param": "multiplier"}},
+        "calibrated": {
+          "nits": {"unit": "renderer", "factor": 0.0020943951, "basis": "measured: a VRayLightMtl panel lights a floor as a VRayLight of the same luminance does, within 0.1 % (1500/pi cd/m2 per unit)"}
+        },
+        "colour_dims": true,
+        "default": {"value": 1000, "unit": "nits"}
+      }
+    },
+    "none": {
+      "objects": {"map": {"class": [1492659060, 1941396863], "super": "texmap"}},
+      "match": {"color": [0.0, 0.0, 0.0]},
+      "set": {"color": [0.0, 0.0, 0.0]},
+      "environment": "@map",
+      "guards": [
+        {
+          "param": "environment_gi_on",
+          "equals": false,
+          "message": "V-Ray's GI environment override is on and lights the scene instead of the 3ds Max environment; turn it off with settings={'environment_gi_on': False}."
+        }
+      ]
+    },
     "hdri": {
       "objects": {
         "light": {"class": [1012233633, 1607860959], "super": "light"},

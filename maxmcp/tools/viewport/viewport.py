@@ -92,8 +92,13 @@ def agent_viewport(
 
     action: open | status | release | minimize | restore | frame | orbit | pan |
     zoom | ray | pick | project | render | capture | stop_capture.
-    open reserves an unused floating panel once.
-    render requires mode=shaded|arnold|octane_vfb|vray_ipr|vray_vfb|corona_vfb. arnold
+    open reserves an unused floating panel once (call open before render/capture).
+    AGENT VIEWPORT is always a free perspective/ortho view, never a scene camera node: live
+    previews are for interactive perspective look-dev and do not reflect a scene camera's EV100,
+    white balance or framing (use render_setup(render={"camera": ...}) for camera exposure checks,
+    final stills, or renderers without live preview such as FStorm and ART).
+    render requires mode=shaded|arnold|octane_vfb|vray_ipr|vray_vfb|corona_vfb (with the matching
+    production renderer already active). arnold
     switches on Arnold's GPU viewport renderer (MAXtoA) in the agent view only (Arnold must be
     the production renderer), with the
     user's Arnold Viewport settings (device, resolution divisor), enabling the per-viewport
@@ -110,6 +115,7 @@ def agent_viewport(
     capture chooses the agent viewport or visible VFB automatically. Optional crop
     [x,y,width,height] is relative to the VFB client area in physical pixels.
     stop_capture saves the current image first, then stops the owned preview.
+    In run_python, pass the capture/stop_capture result to mx.show(...) to view the image.
     VFB captures exclude overlapping windows. capture_method=window selects Windows
     window capture for the agent panel; auto prefers its direct Nitrous buffer.
     Both require an open, non-minimized panel; neither activates or uncovers it.
@@ -456,8 +462,8 @@ def capture_viewport(
 ) -> Any:
     """Capture AGENT VIEWPORT when open, otherwise the active view, to a saved file.
 
-    Read the returned `file` path to view the capture. return_image is
-    deprecated and ignored — the image is never inlined.
+    Pass the result to mx.show(...) inside run_python (or read the returned `file` path)
+    to view the capture. return_image is deprecated and ignored — the image is never inlined.
     source: auto | agent | active. Explicit agent never falls back into a user view.
     capture_method: auto prefers the direct Nitrous buffer, with window capture
     if unavailable; window requests Windows client capture. Both exclude other
@@ -656,8 +662,8 @@ def capture_multi_view(
     window uses Windows client capture for every tile. Both exclude overlapping windows.
     frame_root frames a named hierarchy. In the agent panel it does not hide other
     nodes; in legacy active mode it also temporarily isolates that hierarchy.
-    Read the returned `file` path to view the grid. return_image is deprecated
-    and ignored — the image is never inlined.
+    Pass the result to mx.show(...) inside run_python (or read the returned `file` path)
+    to view the grid. return_image is deprecated and ignored — the image is never inlined.
 
     Use when: verifying scene changes from several angles (preferred after meaningful edits),
     or animation and simulation over time (frames).

@@ -24,7 +24,7 @@ def render_setup(
     """Light, frame and render the scene: the same call on every renderer.
 
     The script names what it wants in neutral terms; the active renderer's preset turns
-    that into its own classes and parameters (Octane, FStorm, V-Ray, Corona, ART). Any other
+    that into its own classes and parameters (Octane, Arnold, FStorm, V-Ray, Corona, ART). Any other
     renderer, Scanline included, gets the generic preset: 3ds Max photometric lights and the
     Physical camera, without sun, hdri or settings.
     Never write renderer-specific light classes by hand. Every argument is optional and
@@ -48,6 +48,10 @@ def render_setup(
           Color is kelvin or rgb (linear, in the rendering space). Optional preset="led_bulb"|
           "incandescent"|"halogen"|"studio_key"|"cinema_hmi"|"candle"|"monitor"|... sets real
           lumens/nits and Kelvin. Also enabled, cast_shadows, visible, double_sided where supported.
+          kind "emitter" makes existing geometry glow: {"kind": "emitter", "name": "Bulbs", "objects":
+          ["Globe_*"], "intensity": 800, "unit": "lm", "kelvin": 2700} gives those objects the
+          renderer's emissive material. nits is their luminance; lm is what each object emits (its
+          luminance over its own surface area). Calling it again replaces the material.
       sun={"elevation": 40, "azimuth": 220}       degrees above the horizon, and clockwise
                                                   from +Y (north) toward +X (180, south,
                                                   when omitted); or direction. One of the
@@ -56,6 +60,8 @@ def render_setup(
       environment={"path": "C:/hdri/sky.exr", "intensity": 1, "rotation": 90}
                                                   an EXR or HDR lighting the scene;
                                                   replace=True to replace another one
+      environment={"kind": "none"}                a black environment: nothing but the lights
+                                                  lights the scene (an interior, a studio)
       camera={"name": "Cam", "position": [300, -400, 150], "aim_at": [0, 0, 100], "fov": 55,
               "ev": 14.7, "white_balance": 5600}
           ev (EV100): number, "auto", or named preset ("sunny", "overcast", "studio", "office",
@@ -64,9 +70,13 @@ def render_setup(
           (pixel = L / (1.2 * 2^EV100)). Creating a camera without ev auto-exposes from the
           call's sun/lights so frames do not blow out.
       render={"camera": "Cam", "size": [1280, 720]}
-                                                  renders that camera (the active viewport
-                                                  when no camera is given) to a JPG and
-                                                  shows you the image. output= sets the file.
+                                                  renders through that camera (with its EV100,
+                                                  white balance and framing; active viewport when
+                                                  omitted) to a JPG and auto-shows the image in
+                                                  run_python. output= sets the file. Use this for
+                                                  camera exposure checks, final stills, or FStorm/ART;
+                                                  for interactive perspective look-dev on Octane,
+                                                  Arnold, V-Ray or Corona, use agent_viewport(action="render").
 
     A name that already exists is updated, with only the fields given: run the same script
     again to adjust, e.g. lights=[{"name": "Lamp", "kind": "sphere", "intensity": 400}].

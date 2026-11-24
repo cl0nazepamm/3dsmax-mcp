@@ -3,10 +3,11 @@
   "id": "octane",
   "label": "OctaneRender",
   "renderers": [[2717442453, 1319335807]],
-  "verified": "Octane 2026.6 on 3ds Max 2027: analytic lights (normalize=false, efficiency=0.025, 1 W = 17.075 lm), Universal Camera calibrated EV100 (Exposure = 2^(6.4676 - EV100)), DayLight calibrated to physical sun (Power scale 139 at intensity=1) and HDRI checked by render.",
+  "verified": "Octane 2026.6 on 3ds Max 2027: analytic lights (normalize=false, efficiency=0.025, 1 W = 17.075 lm), Universal Camera calibrated EV100 in direct view of an emitter of known luminance (Exposure = 2^(5.766 - EV100); the earlier 6.4676 read 1.63 times the EV100 value), DayLight calibrated to physical sun (Power scale 139 at intensity=1) and HDRI checked by render.",
   "notes": [
     "Area lights are analytic lights whose color and power live on a Black body emission map (Kelvin only, efficiency 2.5%, light.normalize=false so all shapes obey physical flux ratios). lm, cd, nits and W are calibrated.",
-    "camera is Octane's Universal Camera. Pass ev (EV100) for unified physical exposure across renderers (Exposure = 88.5 * 2^-EV100), or exposure for Octane's raw linear multiplier.",
+    "emitter gives objects a diffuse material with a Black body emission (Kelvin only), its power set per surface area so nits is the luminance seen.",
+    "camera is Octane's Universal Camera. Pass ev (EV100) for unified physical exposure across renderers (Exposure = 54.4 * 2^-EV100), or exposure for Octane's raw linear multiplier.",
     "sun is Octane's DayLight calibrated so intensity=1 matches a physical zenith sun (~100,000 lx at Sunny 16 EV100 ~14.7) alongside physical area lights. It shines toward the world origin from where it stands.",
     "kernel_kernelType is left as it is: its integer values are not published. Set it by its own name in settings only when the user names the value."
   ],
@@ -100,11 +101,46 @@
         "default": {"value": 1, "unit": "renderer"}
       }
     },
+    "emitter": {
+      "objects": {
+        "material": {"class": [1234326183, 2029857644], "super": "material"},
+        "emission": {"class": [249824500, 396179973], "super": "texmap"}
+      },
+      "set": {
+        "diffuse_input_type": 1,
+        "diffuse_color": [0.0, 0.0, 0.0],
+        "emission": "@emission",
+        "emission.surfaceBrightness": true,
+        "emission.normalize": true,
+        "emission.efficiency or texture_input_type": 0,
+        "emission.efficiency or texture_value": 0.025
+      },
+      "defaults": {"kelvin": 6500, "double_sided": false},
+      "fields": {
+        "cast_shadows": "emission.castShadows",
+        "double_sided": "emission.doubleSided",
+        "kelvin": {"param": "emission.temperature", "min": 500, "max": 25000}
+      },
+      "intensity": {
+        "units": {"renderer": {"param": "emission.power"}},
+        "calibrated": {
+          "nits": {"unit": "renderer", "factor": 0.4125, "basis": "measured on a diffuse floor against an analytic quad light of the same luminance (2.424 cd/m2 per unit of surface-brightness power at 2.5 % efficiency)"}
+        },
+        "default": {"value": 1000, "unit": "nits"}
+      }
+    },
+    "none": {
+      "objects": {"env": {"class": [1197826109, 1274825817], "super": "texmap"}},
+      "match": {"texture_input_type": 3},
+      "set": {"texture_input_type": 3, "power": 0.0},
+      "environment": "@env"
+    },
     "hdri": {
       "objects": {
         "env": {"class": [1197826109, 1274825817], "super": "texmap"},
         "image": {"class": [1865767904, 1645758520], "super": "texmap"}
       },
+      "match": {"texture_input_type": 2},
       "set": {"texture_input_type": 2, "texture_tex": "@image", "image.gamma": 1.0},
       "environment": "@env",
       "requires": ["path"],
@@ -132,7 +168,7 @@
       "exposure": {
         "mode": "multiplier",
         "param": "Exposure",
-        "ev_ref": 6.4676,
+        "ev_ref": 5.766,
         "min": 0.00001,
         "max": 4096.0
       },

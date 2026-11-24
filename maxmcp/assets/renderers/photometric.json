@@ -5,7 +5,7 @@
   "renderers": [],
   "verified": "3ds Max 2027: creation, edit and typed readback of every shape through plugin_patch; 1000 cd point at 1 m verified at 0.1771 on 0.18 plane under Physical Camera EV 8.05 + PCEC.",
   "notes": [
-    "Intensity is stored in candelas. lm and nits convert through the emitter's shape.",
+    "Intensity is stored in candelas. lm and nits convert through the emitter's shape; a rectangle and a disk are made Uniform Diffuse, which is what that conversion describes.",
     "There is no sun or hdri recipe here: Scanline takes no light from a Sun Positioner or its sky. ART has a sun of its own."
   ],
   "recipes": {

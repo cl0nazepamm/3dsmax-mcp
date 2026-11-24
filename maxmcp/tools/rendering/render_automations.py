@@ -136,9 +136,11 @@ def render_automations(
     crop: IntList | None = None,
     capture_target: str = "vray_vfb",
 ) -> dict:
-    """Arm a done-signal for the NEXT render, then report when it finishes.
+    """Arm a done-signal for the NEXT Render Setup render, then report when it finishes.
 
-    This does NOT start the render — firing a render from the bridge made Max
+    Use this for long, multi-frame (Time Output), or user-triggered Render Setup renders —
+    for a scripted single still, use render_setup(render=...) instead.
+    This tool does NOT start the render — firing Render Setup from the bridge made Max
     loop, so you trigger the render yourself (hit Render, or execute_maxscript
     `max quick render`) after arming. The signal honors whatever Render Setup's
     Time Output produces; the bridge only detects completion.

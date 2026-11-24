@@ -102,6 +102,38 @@
         "north": "north_direction"
       }
     },
+    "emitter": {
+      "objects": {"material": {"class": [1041522382, 677015352], "super": "material"}},
+      "set": {"emission_texture_on": false, "directional": false, "ies_enabled": false},
+      "defaults": {"kelvin": 6500, "double_sided": false},
+      "fields": {
+        "enabled": "enabled",
+        "cast_shadows": "cast_shadows",
+        "double_sided": "double_sided",
+        "kelvin": {"param": "temperature", "with": {"color_type": 1}, "min": 300, "max": 24000},
+        "rgb": {"param": "color", "with": {"color_type": 0}}
+      },
+      "intensity": {
+        "units": {"renderer": {"param": "power", "min": 1e-08}},
+        "calibrated": {
+          "nits": {"unit": "renderer", "factor": 0.00007545, "basis": "measured against an FStormLight of the same luminance, on a patch clear of the demo watermark (13254 cd/m2 per power; the lights' 12941 runs 2.4 % hot)"}
+        },
+        "default": {"value": 1000, "unit": "nits"}
+      }
+    },
+    "none": {
+      "objects": {"map": {"class": [329196230, 334932244], "super": "texmap"}},
+      "match": {"solidcolor": [0.0, 0.0, 0.0, 1.0], "mapEnabled": false},
+      "set": {"solidcolor": [0.0, 0.0, 0.0, 1.0], "mapEnabled": false},
+      "environment": "@map",
+      "guards": [
+        {
+          "param": "environment_power",
+          "equals": 0.0,
+          "message": "FStorm lights the scene from its own environment, not the 3ds Max one; switch it off with settings={'environment_power': 0}."
+        }
+      ]
+    },
     "camera": {
       "objects": {"camera": {"class": [229704019, 601493039], "super": "camera"}},
       "set": {"targeted": false, "tonemap_override": true, "vignetting": 0.0},
@@ -117,6 +149,7 @@
       "exposure": {
         "mode": "multiplier",
         "param": "exposure",
+        "with": {"tonemap_override": true},
         "ev_ref": 13.7978,
         "min": 1e-08,
         "max": 100000000.0

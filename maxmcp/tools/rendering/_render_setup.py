@@ -24,7 +24,7 @@ from . import _presets as presets
 # What a spec may say besides the recipe's own fields.
 ENGINE_KEYS = {"name", "kind", "position", "aim_at", "direction", "up", "elevation", "azimuth", "intensity",
                "unit", "preset", "ev", "ev100", "iso", "shutter", "shutter_speed", "exposure_comp",
-               "white_balance", "native", "replace", "sharing", "map"}
+               "white_balance", "native", "replace", "sharing", "map", "objects"}
 UNIT_ALIASES = photo.UNIT_ALIASES
 PHOTOMETRIC = photo.PHOTOMETRIC_UNITS
 FLOATS = {"float", "worldUnits", "angle", "percent", "colorChannel"}
@@ -126,6 +126,8 @@ def native_value(prop: dict[str, Any], value: Any, where: str, neutral: bool) ->
         return value
     if prop["type"].endswith("[]") or kind in VECTORS:
         size = VECTORS.get(kind)
+        if size == 4 and isinstance(value, (list, tuple)) and len(value) == 3 and neutral:
+            value = list(value) + [1.0]  # an rgb for a color with alpha
         if not isinstance(value, (list, tuple)) or (size is not None and len(value) != size and not prop["type"].endswith("[]")):
             fail("BAD_PARAM", f"{where} takes {size or 'a list of'} numbers.")
         inner = "float" if kind in VECTORS else kind
@@ -376,6 +378,7 @@ class Plan:
         self.creates: list[dict[str, Any]] = []
         self.transforms: list[dict[str, Any]] = []
         self.guards: list[dict[str, Any]] = []
+        self.assigns: list[dict[str, Any]] = []
         self.environment: dict[str, Any] | None = None
         self._edits: dict[str, dict[str, Any]] = {}
 
@@ -404,7 +407,7 @@ class Plan:
 
     @property
     def empty(self) -> bool:
-        return not (self.creates or self._edits or self.transforms or self.environment)
+        return not (self.creates or self._edits or self.transforms or self.assigns or self.environment)
 
     def payload(self) -> dict[str, Any]:
         data: dict[str, Any] = {"version": 1, "expected_context": self.ctx["context_token"], "creates": self.creates,
@@ -412,6 +415,8 @@ class Plan:
                                 "guards": self.guards}
         if self.environment is not None:
             data["environment"] = self.environment
+        if self.assigns:
+            data["assign"] = self.assigns
         return data
 
 
@@ -457,6 +462,8 @@ class Item:
         self.notes: list[str] = []
         self.created = False
         self.bound = False  # an existing map bound as the environment, as it is
+        self.worn = recipe["objects"][self.main]["super"] == "material"  # a material given to objects
+        self.targets: list[dict[str, Any]] = []         # those objects: handle, name, area_m2
 
     def ident(self, obj: str) -> str:
         return f"{self.key}.{obj}"
@@ -555,6 +562,15 @@ class Compiler:
 
         # A recipe may bind a placement word itself (a sun whose elevation is a parameter).
         given = {k: v for k, v in spec.items() if (k not in ENGINE_KEYS or k in fields) and v is not None}
+        if "kelvin" not in fields and "rgb" in fields and creating and given.get("rgb") is None:
+            # No Kelvin on this object: the blackbody colour stands in for it.
+            kelvin = given.pop("kelvin", (recipe.get("defaults") or {}).get("kelvin"))
+            if isinstance(kelvin, (int, float)) and not isinstance(kelvin, bool):
+                given["rgb"] = photo.kelvin_to_linear_rgb(float(kelvin))
+                if spec.get("kelvin") is not None:
+                    item.notes.append(f"{kelvin:g} K written as its blackbody colour (this object takes a colour only)")
+        if recipe.get("exposure") and "f_number" not in fields:
+            given.pop("f_number", None)  # no aperture to set here: it only enters the EV100 of iso and shutter
         unknown = sorted(set(given) - set(fields))
         if unknown:
             fail("BAD_PARAM", f"{self.preset['label']} '{item.kind}' has no {', '.join(unknown)}. Its fields: "
@@ -566,7 +582,7 @@ class Compiler:
             if missing:
                 fail("BAD_PARAM", f"A {item.kind} needs {', '.join(missing)}.")
             defaults = dict(recipe.get("defaults") or {})
-            if "rgb" in given:
+            if "rgb" in given or "kelvin" not in fields:
                 defaults.pop("kelvin", None)
             given = {**defaults, **given}
 
@@ -610,7 +626,15 @@ class Compiler:
 
         chosen = self._intensity(item, creating, given)
         if chosen is not None:
-            bind(chosen[0], chosen[1], "intensity", False)
+            value = chosen[1]
+            if (recipe.get("intensity") or {}).get("colour_dims") and isinstance(given.get("rgb"), (list, tuple)):
+                # The colour multiplies what is emitted: its luminance is taken back out of the number.
+                r, g, b = (float(c) for c in given["rgb"][:3])
+                luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                if luminance <= 1e-6:
+                    fail("BAD_PARAM", "rgb has no luminance to emit with.")
+                value = value / luminance
+            bind(chosen[0], value, "intensity", False)
 
         self._camera_exposure(item, creating, given, bind, whole, target)
         self._camera_white_balance(item, bind)
@@ -646,6 +670,17 @@ class Compiler:
         if asked_ev is not None and spec.get("exposure") is not None:
             fail("BAD_PARAM", "Give ev or exposure, not both.")
 
+        current = self._current(item)
+
+        def positive(value: Any, what: str) -> float:
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+                fail("BAD_PARAM", f"{what} is a positive number.")
+            return float(value)
+
+        # The aperture the exposure is computed for: the call's, else the camera's own, else f/8.
+        asked_f = given.get("f_number", spec.get("f_number"))
+        fnum = positive(asked_f if asked_f is not None else current.get("f_number", 8.0), "f_number")
+
         ev: float | None = None
         if asked_ev is not None:
             if isinstance(asked_ev, str):
@@ -664,23 +699,25 @@ class Compiler:
             else:
                 fail("BAD_PARAM", "ev must be a finite number, 'auto', or a preset name.")
         elif any(v is not None for v in (asked_iso, asked_shut, asked_shut_speed)):
-            iso = float(asked_iso) if asked_iso is not None else 100.0
-            fnum = float(given.get("f_number", 8.0))
+            iso = positive(asked_iso, "iso") if asked_iso is not None else 100.0
             if asked_shut is not None:
-                t_sec = float(asked_shut)
+                t_sec = positive(asked_shut, "shutter (seconds)")
             elif asked_shut_speed is not None:
-                if float(asked_shut_speed) <= 0.0:
-                    fail("BAD_PARAM", "shutter_speed must be positive (e.g. 125 for 1/125 s).")
-                t_sec = 1.0 / float(asked_shut_speed)
+                t_sec = 1.0 / positive(asked_shut_speed, "shutter_speed (125 for 1/125 s)")
             else:
                 t_sec = 1.0 / 125.0
-            try:
-                ev = photo.ev100_from_camera(iso, fnum, t_sec)
-            except ValueError as exc:
-                fail("BAD_PARAM", str(exc))
+            ev = photo.ev100_from_camera(iso, fnum, t_sec)
         elif creating:
             ev, reason = self._auto_ev(item)
             item.notes.append(reason)
+        elif asked_comp is not None:
+            # exposure_comp alone moves the exposure the camera has now.
+            ev = current.get("ev")
+            if ev is None:
+                fail("BAD_PARAM", f"'{item.name}' has no EV100 to compensate (its exposure is not in the mode this "
+                     "preset writes). Give ev with exposure_comp.")
+            if isinstance(asked_comp, (int, float)) and not isinstance(asked_comp, bool):
+                item.notes.append(f"exposure_comp {float(asked_comp):+g} applied to the camera's EV100 {ev:g}")
 
         if ev is None:
             return
@@ -711,13 +748,20 @@ class Compiler:
             elif hi is not None and mult > hi:
                 mult = float(hi)
                 item.notes.append(f"camera exposure multiplier clamped to renderer maximum {hi:g}")
-            bind({"param": exp["param"]}, mult, "ev", False)
+            bind({k: exp[k] for k in ("param", "with") if k in exp}, mult, "ev", False)
         elif mode == "iso_shutter":
-            iso = float(asked_iso) if asked_iso is not None else 100.0
-            fnum = float(given.get("f_number", 8.0))
-            t_sec = photo.shutter_from_ev100(ev + float(exp.get("ev_offset", 0.0)), iso, fnum)
+            native_ev = ev + float(exp.get("ev_offset", 0.0))
+            iso = positive(asked_iso, "iso") if asked_iso is not None else 100.0
+            t_sec = photo.shutter_from_ev100(native_ev, iso, fnum)
             shut_val = (1.0 / t_sec) if exp.get("shutter_is_reciprocal") else t_sec
-            shut_val = max(0.001, min(99999.0, shut_val))
+            lo, hi = float(exp.get("shutter_min", 0.001)), float(exp.get("shutter_max", 99999.0))
+            if not lo <= shut_val <= hi:
+                # The shutter cannot reach this exposure: it stops at its limit and the ISO carries the rest.
+                shut_val = min(max(shut_val, lo), hi)
+                t_sec = (1.0 / shut_val) if exp.get("shutter_is_reciprocal") else shut_val
+                iso = 100.0 * fnum * fnum / (t_sec * 2.0 ** native_ev)
+                item.notes.append(f"shutter held at its limit; ISO {iso:.4g} carries EV100 {ev:g}"
+                                  + (f" (not the iso {asked_iso:g} asked)" if asked_iso is not None else ""))
             whole[target(exp["iso_param"])] = (iso, True)
             whole[target(exp["f_param"])] = (fnum, True)
             whole[target(exp["shutter_param"])] = (shut_val, True)
@@ -784,7 +828,10 @@ class Compiler:
         else:
             candidates = [(asked, _unit(spec["unit"]) if spec.get("unit") is not None else (default or {}).get("unit"))]
         dims = self._dims_m(item, given)
-        double_sided = bool(given.get("double_sided", False))
+        if "areas_differ" in dims and any(unit == "lm" for _, unit in candidates):
+            fail("BAD_PARAM", "These objects differ in surface area, so one material cannot give each the same "
+                 "lumens. Give the luminance in nits, or one emitter per size.")
+        double_sided = bool(given.get("double_sided", self._current(item).get("double_sided", False)))
         for value, unit in candidates:
             if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value) or value < 0:
                 fail("BAD_PARAM", "intensity is a number of zero or more.")
@@ -800,8 +847,8 @@ class Compiler:
                     converted = photometric(value, unit, native, item.kind, dims, double_sided=double_sided)
                     if converted is not None:
                         if asked is not None:
-                            item.notes.append(f"intensity {value:g} {unit} written as {converted:.6g} {native} "
-                                              f"(ideal {item.kind} emitter)")
+                            shape = "over its surface area" if item.worn else f"ideal {item.kind} emitter"
+                            item.notes.append(f"intensity {value:g} {unit} written as {converted:.6g} {native} ({shape})")
                         return units[native], converted
             if unit in calibrated:
                 cal = calibrated[unit]
@@ -825,15 +872,26 @@ class Compiler:
                 return units[approx["unit"]], value * approx["factor"]
         offered = set(units) | set(calibrated) | set(rule.get("approx") or {})
         if (set(units) | set(calibrated)) & set(PHOTOMETRIC):
-            offered |= {"lm", "cd"} | (set() if item.kind == "point" else {"nits"})
+            offered |= {"lm", "nits"} if item.worn else {"lm", "cd"} | (set() if item.kind == "point" else {"nits"})
         asked_units = ", ".join(str(unit) for _, unit in candidates)
         return fail("UNSUPPORTED", f"{self.preset['label']} '{item.kind}' takes intensity in {', '.join(sorted(offered))}, "
                     f"not {asked_units}. Use one of those, or intensity={{'lm': ..., '{self.preset['id']}': ...}} "
                     "to give this renderer its own number.")
 
+    def _current(self, item: Item) -> dict[str, Any]:
+        """The neutral fields an existing item has now; nothing for one being created."""
+        return decode(item.recipe, self._values(item), self._schemas(item)) if item.existing else {}
+
     def _dims_m(self, item: Item, given: dict[str, Any]) -> dict[str, float]:
         """The emitter's size in meters, from the call or the existing light."""
-        current = decode(item.recipe, self._values(item), self._schemas(item)) if item.existing else {}
+        if item.worn:  # a surface: what it emits in lumens is its luminance over its area
+            areas = [target["area_m2"] for target in item.targets]
+            if not areas or min(areas) <= 0:
+                return {}
+            if max(areas) > 1.02 * min(areas):
+                return {"areas_differ": 1.0}
+            return {"area": sum(areas) / len(areas)}
+        current = self._current(item)
         meters = self.ctx["meters_per_unit"]
         dims = {}
         for name in ("width", "height", "radius", "length"):
@@ -975,6 +1033,11 @@ class Compiler:
         for param in native:
             obj, plain = presets.split_param(param, recipe["objects"], item.main)
             extra[obj].add(plain)
+        if item.worn:
+            item.targets = self._targets(item)
+        # The black environment stands for no environment: anything asked for takes its place.
+        replace = bool(spec.get("replace")) or (kind != "none" and bool(recipe.get("environment"))
+                                                and self._dark_environment())
 
         if item.is_node:
             found = find_node(name)
@@ -993,16 +1056,25 @@ class Compiler:
         elif recipe.get("environment"):
             env_obj = recipe["environment"][1:]
             current = self.ctx.get("environment")
-            if current and not spec.get("replace"):
+            if current and not replace:
                 same = tuple(current["class_ref"]["class_id"]) == tuple(recipe["objects"][env_obj]["class"])
+                if same and env_obj == item.main:
+                    self._load_existing(item, {"root": "environment"}, extra)
+                    # One class serves several kinds (Octane's environment is its image and its black one).
+                    same = matches(recipe, current["class_ref"]["class_id"], item.existing[item.main]["values"])
                 if not same or env_obj != item.main:
                     fail("ENVIRONMENT_EXISTS", "The scene already has another environment map. Pass replace=True in "
                          "environment to replace it; the old map stays in the scene's materials.")
-                self._load_existing(item, {"root": "environment"}, extra)
+            if kind == "none":
+                dome = self.preset["recipes"].get("hdri")
+                lit = find_node(DEFAULT_NAMES["hdri"]) if dome and not dome.get("environment") else None
+                if lit is not None and matches(dome, lit["identity"]["class_id"]):
+                    item.notes.append(f"The dome light '{DEFAULT_NAMES['hdri']}' still lights the scene; switch it off "
+                                      "with environment={'enabled': False} or delete it.")
 
         creating = item.main not in item.existing
         item.created = creating
-        if creating and recipe.get("environment") and self.ctx.get("environment") and not spec.get("replace"):
+        if creating and recipe.get("environment") and self.ctx.get("environment") and not replace:
             fail("ENVIRONMENT_EXISTS", f"A {kind} brings its own environment map and the scene already has one. Pass "
                  "replace=True to replace it; the old map stays in the scene's materials.")
         for guard in recipe.get("guards") or ():
@@ -1012,18 +1084,65 @@ class Compiler:
             for obj, obj_spec in recipe["objects"].items():
                 main = obj == item.main
                 self.plan.create(item.ident(obj), obj_spec, self.schemas.of(obj_spec),
-                                 name if main and item.is_node else "", placement if main and item.is_node else None)
+                                 name if main and (item.is_node or item.worn) else "",
+                                 placement if main and item.is_node else None)
+            for target in item.targets:
+                self.plan.assigns.append({"node": {"handle": target["handle"]},
+                                          "material": {"created": item.ident(item.main)}})
             env = recipe.get("environment")
             if env:
                 if self.plan.environment is not None:
                     fail("BAD_PARAM", "One environment per call.")
-                self.plan.environment = {"owner_ref": {"created": item.ident(env[1:])},
-                                         "replace_existing": bool(spec.get("replace"))}
+                self.plan.environment = {"owner_ref": {"created": item.ident(env[1:])}, "replace_existing": replace}
         elif placement is not None:
             self.plan.transforms.append({"node": {"name": item.node["name"]}, **placement})
         self._emit(item, creating)
         self.items.append(item)
         return item
+
+    def _targets(self, item: Item) -> list[dict[str, Any]]:
+        """The objects an emitter is worn by: handle, name and surface area in square meters.
+
+        `objects` is a name or a list of names; * and ? match several (Globe_*).
+        """
+        from ...core.maxscript import safe_string
+        from ...server import client
+
+        asked = item.spec.get("objects")
+        patterns = [asked] if isinstance(asked, str) else list(asked or [])
+        if not patterns or not all(isinstance(p, str) and p for p in patterns):
+            fail("BAD_PARAM", f"An {item.kind} needs objects: the name (or names, or a pattern such as 'Globe_*') "
+                 "of the objects that emit.")
+        tests = " or ".join(f'(matchPattern o.name pattern:"{safe_string(p)}")' for p in patterns)
+        script = ('(local s = stringstream ""; for o in objects where (' + tests + ') do (local a = -1.0; '
+                  "if superclassof o == GeometryClass do (local m = snapshotAsMesh o; a = 0.0; "
+                  "for f = 1 to m.numfaces do a += meshop.getFaceArea m f; delete m); "
+                  'format "%|%|%\n" (getHandleByAnim o) (formattedPrint a format:".9g") o.name to:s); s as string)')
+        text = str(client.send_command(script, cmd_type="maxscript").get("result", ""))
+        meters = self.ctx["meters_per_unit"]
+        found = []
+        for line in text.splitlines():
+            parts = line.split("|", 2)
+            if len(parts) != 3:
+                continue
+            area = float(parts[1])
+            if area < 0:
+                fail("BAD_PARAM", f"'{parts[2]}' is not geometry; only a surface can emit.")
+            found.append({"handle": int(re.sub(r"\D", "", parts[0]) or 0), "name": parts[2], "area_m2": area * meters * meters})
+        missing = [p for p in patterns if not any(_matches_name(p, t["name"]) for t in found)]
+        if missing:
+            fail("NOT_FOUND", f"No object is named {', '.join(repr(p) for p in missing)}.")
+        if len(found) > 256:
+            fail("BAD_PARAM", f"{len(found)} objects match; an emitter is worn by 256 at most.")
+        return found
+
+    def _dark_environment(self) -> bool:
+        """Whether the scene's environment is this preset's black one ('none')."""
+        current, dark = self.ctx.get("environment"), self.preset["recipes"].get("none")
+        if not current or not dark or not matches(dark, current["class_ref"]["class_id"]):
+            return False
+        wanted = sorted(dark.get("match") or ())
+        return matches(dark, current["class_ref"]["class_id"], _inspect({"root": "environment"}, wanted)["values"])
 
     def _own_default(self, item: Item, name: str, found: dict[str, Any] | None) -> tuple[str, dict[str, Any] | None]:
         """The node a defaulted name stands for on this renderer: (name, the node or None).
@@ -1112,6 +1231,13 @@ class Compiler:
                 continue
             self.plan.write(state, known[param], raw)
         return sorted(values)
+
+
+def _matches_name(pattern: str, name: str) -> bool:
+    """MAXScript's matchPattern: * and ?, ignoring case."""
+    import fnmatch
+
+    return fnmatch.fnmatchcase(name.lower(), pattern.lower().replace("[", "[[]"))
 
 
 def _file(value: Any, extensions: list[str], label: str) -> str:
@@ -1239,6 +1365,9 @@ def describe() -> dict[str, Any]:
     for kind, recipe in preset["recipes"].items():
         needs = list(recipe.get("requires") or ())
         also = [name for name in sorted(recipe.get("fields") or {}) if name not in needs]
+        main_super = recipe["objects"][presets.main_object(recipe)]["super"]
+        if main_super == "material":
+            needs = ["objects"] + needs
         if recipe.get("exposure"):
             also = sorted(set(also) | {"ev", "iso", "shutter", "exposure_comp"})
         if recipe.get("white_balance"):
@@ -1249,7 +1378,7 @@ def describe() -> dict[str, Any]:
             cal = rule.get("calibrated") or {}
             unit_set = set(rule["units"]) | set(cal)
             if unit_set & set(PHOTOMETRIC):
-                unit_set |= {"lm", "cd"} | (set() if kind == "point" else {"nits"})
+                unit_set |= {"lm", "nits"} if main_super == "material" else {"lm", "cd"} | (set() if kind == "point" else {"nits"})
             units = sorted(unit_set) + [f"{unit} (approximate)" for unit in sorted(rule.get("approx") or {})]
             default = rule.get("default")
             parts.append(f"intensity in {', '.join(units)}" + (f" (default {default['value']:g} {default['unit']})" if default else ""))
@@ -1257,7 +1386,8 @@ def describe() -> dict[str, Any]:
         main = recipe["objects"][presets.main_object(recipe)]["super"]
         parts.append("placed by position and aim_at or direction" if place == "-z" else
                      "placed by elevation and azimuth, or direction" if place == "from_position" else
-                     "placed by position only" if main in ("light", "camera") else "not a scene object")
+                     "placed by position only" if main in ("light", "camera") else
+                     "a material given to objects=[names or 'Globe_*']" if main == "material" else "not a scene object")
         kinds[kind] = "; ".join(parts)
     out["kinds"] = kinds
     out["settings"] = sorted(preset.get("settings") or {})
@@ -1291,8 +1421,9 @@ def describe() -> dict[str, Any]:
         for kind, recipe in preset["recipes"].items():
             target = recipe.get("environment")
             if target and target[1:] == presets.main_object(recipe) and matches(recipe, env["class_ref"]["class_id"]):
-                fields, _ = read_objects(recipe, {"root": "environment"}, schemas)
-                out["environment"] = {**summarize(kind, None, fields), "enabled": ctx.get("environment_enabled")}
+                fields, main_values = read_objects(recipe, {"root": "environment"}, schemas)
+                if matches(recipe, env["class_ref"]["class_id"], main_values):
+                    out["environment"] = {**summarize(kind, None, fields), "enabled": ctx.get("environment_enabled")}
     return out
 
 
@@ -1461,8 +1592,9 @@ def _sync_exposure_control(entries: list[dict[str, Any]]) -> list[str]:
             if "activated" in res:
                 notes.append("activated Physical_Camera_Exposure_Control so Physical Camera EV100 takes effect")
         elif kind == "corona":
+            # Count the enabled operators that took each value: a pipeline without one is not exposed by it.
             parts = [
-                "(local r = renderers.current; if classof r == Corona do (",
+                "(local r = renderers.current; local nEv = 0; local nWb = 0; if classof r == Corona do (",
                 "r.colorMap_enabled = true;",
                 "local op = r.colorMap_pipeline; local guard = 0;",
                 "while op != undefined and guard < 32 do (guard += 1;",
@@ -1471,20 +1603,27 @@ def _sync_exposure_control(entries: list[dict[str, Any]]) -> list[str]:
                 simple_ev = math.log2(photo.LUMENS_PER_WATT_555NM / photo.SATURATION_K) - float(info["ev"])
                 parts.append(
                     f"if isProperty op #colorMappingOperator_simpleExposure do "
-                    f"(op.colorMappingOperator_simpleExposure = {simple_ev:.6f});"
+                    f"(op.colorMappingOperator_simpleExposure = {simple_ev:.6f}; "
+                    f"if op.colorMappingOperator_enabled do nEv += 1);"
                 )
             if "wb" in info:
                 parts.append(
                     f"if isProperty op #colorMappingOperator_colorTemperature do "
-                    f"(op.colorMappingOperator_colorTemperature = {float(info['wb']):.2f});"
+                    f"(op.colorMappingOperator_colorTemperature = {float(info['wb']):.2f}; "
+                    f"if op.colorMappingOperator_enabled do nWb += 1);"
                 )
             parts.append(
                 "op = if isProperty op #colorMappingOperator_nextOperator then op.colorMappingOperator_nextOperator else undefined"
-                "); \"ok\"))"
+                ")); (nEv as string) + \" \" + (nWb as string))"
             )
-            client.send_command(" ".join(parts), cmd_type="maxscript")
+            res = str(client.send_command(" ".join(parts), cmd_type="maxscript").get("result", "")).replace('"', "").split()
+            took = [int(x) if x.isdigit() else 0 for x in res] + [0, 0]
             if "ev" in info:
-                notes.append(f"aligned Corona tone mapping exposure to EV100 {float(info['ev']):g}")
+                notes.append(f"aligned Corona tone mapping exposure to EV100 {float(info['ev']):g}" if took[0] else
+                             "Corona's tone mapping has no enabled Simple Exposure operator: the EV100 is on the camera's "
+                             "ISO, f-stop and shutter only and exposes the frame through a Photographic Exposure operator")
+            if "wb" in info and not took[1]:
+                notes.append("Corona's tone mapping has no enabled White Balance operator: white_balance was not applied")
     return notes
 
 
@@ -1517,6 +1656,14 @@ def _apply(ctx: dict[str, Any], preset: dict[str, Any], quality: str, settings: 
     if compiler.plan.empty and not compiler.post_exposure:
         if written:
             out["settings"] = "unchanged"
+        # Nothing to write, but what an item has to say still reaches the caller.
+        for item, slot in zip(compiler.items, slots):
+            if item.notes:
+                entry = {"kind": item.kind, "action": "unchanged", "notes": list(item.notes)}
+                if slot == "lights":
+                    out.setdefault("lights", []).append(entry)
+                else:
+                    out[slot] = entry
         return out
     applied = api.native("native:plugin_patch", compiler.plan.payload()) if not compiler.plan.empty else {}
     exposure_notes = _sync_exposure_control(compiler.post_exposure) if compiler.post_exposure else []
@@ -1538,8 +1685,10 @@ def _apply(ctx: dict[str, Any], preset: dict[str, Any], quality: str, settings: 
             owner = item.existing[item.main]["owner_ref"]
         try:
             fields, _ = read_objects(item.recipe, owner, schemas, (applied.get("context") or {}).get("environment"))
-            entry = summarize(item.kind, (item.node or {}).get("name") or (item.name if item.is_node else None), fields,
-                              matrix, item.recipe.get("aim", "none"))
+            entry = summarize(item.kind, (item.node or {}).get("name") or (item.name if item.is_node or item.worn else None),
+                              fields, matrix, item.recipe.get("aim", "none"))
+            if item.worn:
+                entry["objects"] = [target["name"] for target in item.targets]
         except Exception as exc:  # noqa: BLE001 - the change is committed and verified; only this report failed
             entry = {"kind": item.kind, "name": item.name, "committed": True, "read_error": str(exc)}
         entry["action"] = "created" if item.created else "updated"

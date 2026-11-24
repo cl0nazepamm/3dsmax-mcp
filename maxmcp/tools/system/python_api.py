@@ -182,14 +182,15 @@ def run_python(code: str, timeout_s: float = 300, where: str = "auto") -> dict:
 
     Parameters, one model for every class and plugin (objects, modifiers, materials, maps, controllers):
       reflect, then set by name; never guess a parameter or its units. mx.params(class_name="Bend",
-      kind="modifier") lists a class's parameters before it exists: type, default, range, named choices,
-      UI label. mx.params(node, "modifiers[Bend]") (or "object", "material", "material.base_color_map",
+      kind="modifier") lists a class's parameters before it exists, as {"params": [{"name", "type",
+      "default", "range", "choices", "label"}, ...]}. mx.params(node, "modifiers[Bend]") (or "object", "material", "material.base_color_map",
       "modifiers[1].gizmo", "transform") lists an instance's with values; mx.params(node, path,
       {"BendAngle": 30, "BendAxis": "x"}) sets and reads back. The same {name: value} dict is the params
       of mx.create, mx.add_modifier and mx.material. Values: degrees, percentages 0-100, colors 0-1 or
       "#rrggbb", choice names, gizmos {"position", "rotation", "scale"}, map slots {"class": "Noise",
-      "params": {...}} built in place or {"params": {...}} to edit the one there. Inside Max the same on
-      sdk objects: node.params.describe(), sdk.classes["Bend", "modifier"].describe().
+      "params": {...}} built in place or {"params": {...}} to edit the one there. Inside Max, on sdk
+      objects: node.params.info() is that list of dicts; node.params.describe() and
+      sdk.classes["Bend", "modifier"].describe() are one printable line per parameter.
 
     Objects (return a node: the sdk node inside Max, mx.Node outside): mx.box(name, width, length, height, pos=(x,y,z), pos_mode="ground"|"center"),
       mx.sphere(name, radius, pos, pos_mode), mx.cylinder(name, radius, height, pos, pos_mode),
@@ -209,18 +210,23 @@ def run_python(code: str, timeout_s: float = 300, where: str = "auto") -> dict:
       mx.qa(target) -> {"counts": {...}, ...}, mx.contacts(names, against).
     Shading: mx.material(targets, material_class="PhysicalMaterial", material_name, params={...}),
       mx.share_material(targets, source), mx.set_material(target, property, value).
-    Light and render, the same call on every renderer (Octane, FStorm, V-Ray, Corona, Scanline, ART):
+    Light and render, the same call on every renderer (Octane, Arnold, FStorm, V-Ray, Corona, Scanline, ART):
       mx.render_setup() tells what the current renderer offers and what the scene has.
       mx.render_setup(renderer="octane", quality="draft", sun={"elevation": 40, "azimuth": 220},
       lights=[{"name": "Lamp", "kind": "sphere", "radius": 4, "position": (0, 0, 150), "intensity": 800,
       "unit": "lm", "kelvin": 2700}], environment={"path": "sky.exr"}, camera={"name": "Cam",
-      "position": (300, -400, 150), "aim_at": (0, 0, 100), "fov": 55}, render={"camera": "Cam",
-      "size": (1280, 720)}) creates or updates each thing by name in one step and returns the
-      rendered image with the reply. Light kinds: rectangle, disk, sphere, cylinder, point. Never
-      build renderer-specific light, sun or camera classes by hand; mx.help("render_setup") is the manual.
+      "position": (300, -400, 150), "aim_at": (0, 0, 100), "fov": 55}) creates or updates each thing
+      by name in one step. Pass render={"camera": "Cam", "size": (1280, 720)} (auto-shown) to render
+      through a scene camera with its EV100/framing, for final stills, or on FStorm/ART. For interactive
+      perspective look-dev (not camera EV), open the agent view first with the matching renderer active:
+      mx.open_viewport(), mx.viewport_render("octane_vfb"|"arnold"|"vray_vfb"|"corona_vfb"),
+      mx.show(mx.viewport_capture()) (Octane sets converged=True when done), mx.show(mx.viewport_stop_capture()).
+      Light kinds: rectangle, disk, sphere, cylinder, point, emitter. Never build renderer-specific light,
+      sun or camera classes by hand; mx.help("render_setup") is the manual.
     View: mx.capture(views=["front", "three_quarter"], shading="clay", edges=True) returns the image file,
-      mx.open_viewport(), mx.frame(*targets), mx.orbit(yaw, pitch), mx.look(eye, target), mx.viewport_capture().
-      mx.show(path_or_capture) returns an image with the reply, so you see it without reading the file.
+      mx.open_viewport(), mx.frame(*targets), mx.orbit(yaw, pitch), mx.look(eye, target),
+      mx.viewport_render(mode), mx.viewport_capture(), mx.viewport_stop_capture().
+      Captures are not auto-shown: pass any capture result or path to mx.show(...) to view it with the reply.
     Any tool: mx.tools.<tool_name>(**arguments) returns that tool's result. mx.help() lists every tool by
       group, mx.find_tools("boolean subtract") returns the manuals of the best matches and mx.help("tool_name")
       one tool's manual. Raw MAXScript: mx.maxscript(code). Property values may be numbers, bools or (x, y, z).

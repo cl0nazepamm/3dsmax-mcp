@@ -130,6 +130,7 @@ def convert_photometric(
     - Sphere: isotropic; 4*pi lm/cd, projected area pi*r^2, so L = lm / (4 * pi^2 * r^2).
     - Cylinder: Lambertian tube; pi^2 lm/cd, projected area 2*r*length, so L = lm / (2 * pi^2 * r * L).
     - Point: isotropic; 4*pi lm/cd, no area (so nits returns None).
+    - Emitter (a surface wearing an emissive material): Lambertian over its whole area, lm = pi * nits * area.
     """
     src = normalize_unit(source)
     dst = normalize_unit(target)
@@ -154,6 +155,12 @@ def convert_photometric(
     elif kind == "point":
         proj_area = 0.0
         lm_per_cd = 4.0 * math.pi
+    elif kind == "emitter":
+        # A surface of any shape: pi lm per m2 per nit. It has no one direction to hold candelas.
+        if "cd" in (src, dst):
+            return None
+        proj_area = float(dims_m.get("area", 0.0))
+        lm_per_cd = math.pi
     else:
         return None
 
