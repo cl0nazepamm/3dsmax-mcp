@@ -5,7 +5,9 @@ from __future__ import annotations
 from typing import Any, Sequence
 
 from ._node import Node, to_node
-from ._runtime import call, node_handle, node_name
+from ._runtime import MaxToolError, call, node_handle, node_name
+
+_MISSING = object()
 
 __all__ = [
     "box",
@@ -104,9 +106,17 @@ def plane(
     return create("Plane", name=name, width=width, length=length, pos=pos, pos_mode=pos_mode)
 
 
-def get(name: Node | str) -> Node:
-    """An existing node by name, verified with inspect_object (raises MaxToolError if missing)."""
-    return to_node(call("inspect_object", name=node_name(name)))
+def get(name: Node | str, default: Any = _MISSING) -> Any:
+    """An existing node by name, verified with inspect_object.
+
+    Raises MaxToolError(NOT_FOUND) if missing, unless `default` is given (e.g. mx.get("Lamp", None)).
+    """
+    try:
+        return to_node(call("inspect_object", name=node_name(name)))
+    except MaxToolError as exc:
+        if default is not _MISSING and exc.code == "NOT_FOUND":
+            return default
+        raise
 
 
 def find(

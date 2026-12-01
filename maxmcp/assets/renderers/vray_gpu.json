@@ -1,0 +1,28 @@
+{
+  "preset": 1,
+  "id": "vray_gpu",
+  "label": "V-Ray GPU",
+  "extends": "vray",
+  "renderers": [[1770671000, 1323107829]],
+  "verified": "V-Ray GPU 7 update 4 on 3ds Max 2027: VRayLight, VRayLightMtl emitter, VRayPhysicalCamera EV100, VRaySun, black environment and GPU settings (max_paths_per_pixel, aa_threshold).",
+  "notes": [
+    "V-Ray GPU shares V-Ray's lights, emitters, sun, HDRI and VRayPhysicalCamera; render settings map to GPU parameters (max_paths_per_pixel, aa_threshold)."
+  ],
+  "recipes": {
+    "none": {
+      "objects": {"map": {"class": [1492659060, 1941396863], "super": "texmap"}},
+      "match": {"color": [0.0, 0.0, 0.0]},
+      "set": {"color": [0.0, 0.0, 0.0]},
+      "environment": "@map"
+    }
+  },
+  "settings": {
+    "samples": {"param": "max_paths_per_pixel", "min": 1, "max": 100000},
+    "noise": {"param": "aa_threshold", "min": 0, "max": 1}
+  },
+  "quality": {
+    "draft": {"samples": 64, "noise": 0.05},
+    "preview": {"samples": 256, "noise": 0.02},
+    "final": {"samples": 1024, "noise": 0.008}
+  }
+}

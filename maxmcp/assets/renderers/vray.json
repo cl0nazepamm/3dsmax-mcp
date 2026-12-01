@@ -2,7 +2,7 @@
   "preset": 1,
   "id": "vray",
   "label": "V-Ray",
-  "renderers": [[1941615238, 2012806412], [1770671000, 1323107829]],
+  "renderers": [[1941615238, 2012806412]],
   "verified": "V-Ray 7 update 4 on 3ds Max 2027: area lights (lm, cd/m2, W, W/m2/sr, default), VRayPhysicalCamera EV100 (measured H = 0.78 / 2^EV, -0.0954 stop vs 1.2 saturation reference) and VRaySun calibrated by linear render.",
   "notes": [
     "Area lights support physical lm, cd, nits (cd/m2), W (683 lm/W), W/m2/sr (683 cd/m2) and V-Ray default (1500/pi cd/m2). A rectangle's width is sizeLength (local X) and height sizeWidth (local Y).",

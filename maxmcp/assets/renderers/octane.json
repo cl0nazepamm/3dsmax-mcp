@@ -94,7 +94,10 @@
         "enabled": "Enabled",
         "size": {"param": "Sun_Size", "min": 0.1, "max": 30},
         "turbidity": {"param": "Turbidity", "min": 2, "max": 15},
-        "sky_intensity": {"param": "SunIntensity", "min": 0, "max": 100}
+        "sky_intensity": {
+          "fixed": 1.0,
+          "why": "Octane's DayLight has no sky multiplier: intensity scales the sun and the sky together, and its SunIntensity only the sun against the sky. Give intensity, or native={'SunIntensity': ...} to weaken the sun under the same sky."
+        }
       },
       "intensity": {
         "units": {"renderer": {"param": "Power", "scale": 139.0, "min": 0, "max": 7.19}},

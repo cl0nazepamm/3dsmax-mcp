@@ -485,6 +485,7 @@ class Compiler:
         self.plan = Plan(ctx)
         self.items: list[Item] = []
         self.post_exposure: list[dict[str, Any]] = []
+        self._scene_lit: dict[str, Any] | None = None
 
     # -- existing objects -------------------------------------------------
 
@@ -556,16 +557,19 @@ class Compiler:
             if spec.get("intensity") is None:
                 spec["intensity"] = lp["intensity"]
                 spec["unit"] = lp["unit"]
-            if spec.get("kelvin") is None and spec.get("rgb") is None and "kelvin" in fields:
+            if spec.get("kelvin") is None and spec.get("rgb") is None and ("kelvin" in fields or "rgb" in fields):
                 spec["kelvin"] = lp["kelvin"]
             item.spec = spec
 
         # A recipe may bind a placement word itself (a sun whose elevation is a parameter).
         given = {k: v for k, v in spec.items() if (k not in ENGINE_KEYS or k in fields) and v is not None}
-        if "kelvin" not in fields and "rgb" in fields and creating and given.get("rgb") is None:
-            # No Kelvin on this object: the blackbody colour stands in for it.
-            kelvin = given.pop("kelvin", (recipe.get("defaults") or {}).get("kelvin"))
-            if isinstance(kelvin, (int, float)) and not isinstance(kelvin, bool):
+        if "kelvin" not in fields and "rgb" in fields and given.get("rgb") is None:
+            # No Kelvin on this object: the blackbody colour stands in for it, on an update as well
+            # (only a new object takes the recipe's default temperature).
+            kelvin = given.pop("kelvin", (recipe.get("defaults") or {}).get("kelvin") if creating else None)
+            if kelvin is not None:
+                if isinstance(kelvin, bool) or not isinstance(kelvin, (int, float)) or not math.isfinite(kelvin) or kelvin <= 0:
+                    fail("BAD_PARAM", "kelvin must be a positive number.")
                 given["rgb"] = photo.kelvin_to_linear_rgb(float(kelvin))
                 if spec.get("kelvin") is not None:
                     item.notes.append(f"{kelvin:g} K written as its blackbody colour (this object takes a colour only)")
@@ -791,19 +795,91 @@ class Compiler:
             self.post_exposure.append({"kind": rule["exposure_control"], "wb": kelvin, "preset": self.preset["id"]})
 
     def _auto_ev(self, item: Item) -> tuple[float, str]:
+        """An EV100 for the lighting this call describes together with what the scene already has."""
         aim = item.spec.get("aim_at")
         subject_m = None
         if isinstance(aim, (list, tuple)) and len(aim) == 3:
             factor = self.scale * self.ctx.get("meters_per_unit", 0.01)
             subject_m = [float(c) * factor for c in aim]
-        return photo.suggest_ev100(
-            sun=self.call_context.get("sun"),
-            lights=self.call_context.get("lights"),
-            environment=self.call_context.get("environment"),
+        call = self.call_context
+        sun, lights, environment = call.get("sun"), list(call.get("lights") or []), call.get("environment")
+        asked_environment = environment is not None
+        if isinstance(environment, dict) and ((environment.get("kind") or "hdri") != "hdri"
+                                              or environment.get("enabled") is False):
+            environment = None  # a black or switched-off environment lights nothing
+        scene = self._scene_lighting()
+        scene_sun = scene["sun"] is not None and (
+            sun is None or not any(sun.get(k) is not None for k in ("elevation", "direction", "position")))
+        if scene_sun:  # the sun the scene has, with whatever this call changes on it
+            sun = {**scene["sun"], **(sun or {})}
+        named = {spec.get("name") for spec in lights if isinstance(spec, dict)}
+        scene_lights = [spec for spec in scene["lights"] if spec.get("name") not in named]
+        if not asked_environment:
+            environment = scene["environment"]
+        ev, reason = photo.suggest_ev100(
+            sun=sun,
+            lights=lights + scene_lights,
+            environment=environment,
             subject_m=subject_m,
             meters_per_unit=self.ctx.get("meters_per_unit", 0.01),
             distance_scale=self.scale,
         )
+        if scene_sun and " for sun " in reason:
+            reason += ", the sun already in the scene"
+        elif scene_lights and " light(s) " in reason:
+            reason += ", the scene's own lights included"
+        return ev, reason
+
+    def _scene_lighting(self) -> dict[str, Any]:
+        """The sun, lights and HDRI the scene already has, as a call would describe them.
+
+        Only what auto exposure can weigh: lengths in the call's distance unit, and intensities in
+        a photometric unit (a renderer's own number goes back through the recipe's calibration).
+        It is advice for an exposure, so a scene it cannot read counts as an unlit one.
+        """
+        if self._scene_lit is not None:
+            return self._scene_lit
+        found: dict[str, Any] = {"sun": None, "lights": [], "environment": None}
+        self._scene_lit = found
+        try:
+            env = self.ctx.get("environment")
+            for node in [n for n in scene_nodes() if n["super"] == "light"][:MAX_LISTED]:
+                entry = recognize(self.preset, node, self.schemas, env)
+                kind = entry.get("kind")
+                if not kind or entry.get("enabled") is False:
+                    continue
+                if kind in ("sun", "solar_sun"):
+                    if found["sun"] is None:
+                        found["sun"] = {k: entry[k] for k in ("elevation", "intensity") if entry.get(k) is not None}
+                    continue
+                value, unit = entry.get("intensity"), entry.get("unit")
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    continue
+                if unit not in PHOTOMETRIC:
+                    calibrated = (self.preset["recipes"][kind].get("intensity") or {}).get("calibrated") or {}
+                    back = next(((p, c["factor"]) for p, c in calibrated.items()
+                                 if p in PHOTOMETRIC and c["unit"] == unit and c["factor"] > 0), None)
+                    if back is None:
+                        continue
+                    value, unit = value / back[1], back[0]
+                spec: dict[str, Any] = {"name": entry.get("name"), "kind": kind, "intensity": value, "unit": unit,
+                                        "double_sided": bool(entry.get("double_sided", False))}
+                for key in ("width", "height", "radius", "length"):
+                    if isinstance(entry.get(key), (int, float)) and not isinstance(entry.get(key), bool):
+                        spec[key] = entry[key] / self.scale
+                if isinstance(entry.get("position"), (list, tuple)) and len(entry["position"]) == 3:
+                    spec["position"] = [c / self.scale for c in entry["position"]]
+                found["lights"].append(spec)
+            if env and self.ctx.get("environment_enabled") is not False:
+                recipe = self.preset["recipes"].get("hdri")
+                if (recipe and (recipe.get("environment") or "")[1:] == presets.main_object(recipe)
+                        and matches(recipe, env["class_ref"]["class_id"])):
+                    _, main_values = read_objects(recipe, {"root": "environment"}, self.schemas)
+                    if matches(recipe, env["class_ref"]["class_id"], main_values):
+                        found["environment"] = {"kind": "hdri"}
+        except Exception:  # noqa: BLE001 - see the docstring: what was read so far still counts
+            pass
+        return found
 
     def _intensity(self, item: Item, creating: bool, given: dict[str, Any]) -> tuple[Any, float] | None:
         """(unit binding, native value) for the item's intensity, or None when nothing is to be written."""
@@ -822,9 +898,11 @@ class Compiler:
                 return None
             candidates = [(default["value"], _unit(default["unit"]))]
         elif isinstance(asked, dict):
-            # {"lm": 800, "fstorm": 30}: the first unit or preset id this renderer can take.
-            candidates = [(value, default["unit"] if key == self.preset["id"] and default else _unit(key))
-                          for key, value in asked.items()]
+            # {"lm": 800, "fstorm": 30}: the first unit or preset id this renderer can take. Its own
+            # id is the renderer's own number: the default's unit where the renderer takes that
+            # unit itself (V-Ray's lm), else what 'renderer' stands for, never a converted unit.
+            own = default["unit"] if default and default["unit"] in units else "renderer"
+            candidates = [(value, own if key == self.preset["id"] else _unit(key)) for key, value in asked.items()]
         else:
             candidates = [(asked, _unit(spec["unit"]) if spec.get("unit") is not None else (default or {}).get("unit"))]
         dims = self._dims_m(item, given)
@@ -836,10 +914,14 @@ class Compiler:
             if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value) or value < 0:
                 fail("BAD_PARAM", "intensity is a number of zero or more.")
             if unit == "renderer" and "renderer" not in units:
+                # 'renderer' always means the renderer's own number: its watts, else the default's
+                # unit when the renderer takes that one itself, else the one unit it takes (cd).
                 if "W" in units:
                     unit = "W"
                 elif default and default["unit"] in units:
                     unit = default["unit"]
+                elif len(units) == 1:
+                    unit = next(iter(units))
             if unit in units:
                 return units[unit], value
             for native in units:
@@ -1343,6 +1425,15 @@ def recognize(preset: dict[str, Any], node: dict[str, Any], schemas: Schemas,
             "note": "not one of this renderer's preset kinds; read it with inspect_plugin_instance"}
 
 
+def _decode_setting(binding: dict[str, Any] | None, value: Any) -> Any:
+    """Undo a setting binding's scale on readback (e.g. Corona time_limit_s in ms -> s)."""
+    if binding is not None and isinstance(value, (int, float)) and not isinstance(value, bool):
+        scale = binding.get("scale")
+        if scale:
+            value = value / float(scale)
+    return _round(value)
+
+
 def describe() -> dict[str, Any]:
     """The renderer, what its preset offers, and the lights, environment, cameras and settings in the scene."""
     ctx = context()
@@ -1407,7 +1498,7 @@ def describe() -> dict[str, Any]:
             binding = presets.binding_of(raw)
             active = all(_same(state["values"].get(k), v) for k, v in (binding.get("with") or {}).items())
             if active and binding["param"] in state["values"]:
-                current[name] = _round(state["values"][binding["param"]])
+                current[name] = _decode_setting(binding, state["values"][binding["param"]])
         out["current_settings"] = current
     nodes = scene_nodes()
     listed = [recognize(preset, node, schemas, ctx.get("environment")) for node in nodes[:MAX_LISTED]]
@@ -1565,66 +1656,115 @@ def apply(*, renderer: str = "", quality: str = "", settings: dict[str, Any] | N
     return out
 
 
-def _sync_exposure_control(entries: list[dict[str, Any]]) -> list[str]:
-    """Ensure the scene's exposure control / tone-mapping operator honours the camera EV100."""
+_EXPOSURE_UNDO = 'undo "MCP render_setup exposure" on'
+_NEXT_OPERATOR = ("op = if isProperty op #colorMappingOperator_nextOperator then "
+                  "op.colorMappingOperator_nextOperator else undefined")
+
+
+def _sync_exposure_control(entries: list[dict[str, Any]]) -> tuple[list[str], bool]:
+    """Make the scene's exposure control or tone mapping honour the camera's EV100.
+
+    Returns (notes, own_step). Only what differs is written, in an undo block of its own, and the
+    notes name what it replaced. own_step is true when that block is a second undo step after the
+    patch: inside a script's single step (theHold.SuperLevel above 0) it is part of that one.
+    """
     from ...server import client
 
     notes: list[str] = []
+    own_step = False
     # Merge multiple entries (e.g., ev + wb on the same camera) by kind.
     merged: dict[str, dict[str, Any]] = {}
     for entry in entries:
         slot = merged.setdefault(entry["kind"], dict(entry))
         slot.update(entry)
 
+    def run(script: str) -> list[str]:
+        return str(client.send_command(script, cmd_type="maxscript").get("result", "")).replace('"', "").split("|")
+
     for kind, info in merged.items():
         if kind == "physical":
-            script = (
+            wanted = ("ec.active = true; ec.use_physical_camera_controls = true; "
+                      "if isProperty ec #use_global_ev do ec.use_global_ev = 0")
+            res = run(
                 "(local ec = sceneExposureControl.exposureControl; "
-                "local created = false; "
-                "if classof ec != Physical_Camera_Exposure_Control do ("
-                "ec = Physical_Camera_Exposure_Control(); "
-                "sceneExposureControl.exposureControl = ec; created = true); "
-                "ec.active = true; ec.use_physical_camera_controls = true; "
-                "if isProperty ec #use_global_ev do ec.use_global_ev = 0; "
-                "if created then \"activated\" else \"kept\")"
-            )
-            res = str(client.send_command(script, cmd_type="maxscript").get("result", ""))
-            if "activated" in res:
-                notes.append("activated Physical_Camera_Exposure_Control so Physical Camera EV100 takes effect")
+                "local was = if ec == undefined then \"\" else ((classof ec) as string); "
+                "local outcome = \"kept\"; "
+                "if classof ec != Physical_Camera_Exposure_Control then ("
+                f"{_EXPOSURE_UNDO} (ec = Physical_Camera_Exposure_Control(); "
+                f"sceneExposureControl.exposureControl = ec; {wanted}); "
+                "outcome = \"activated\") "
+                "else if (not ec.active) or (not ec.use_physical_camera_controls) or "
+                "(isProperty ec #use_global_ev and ec.use_global_ev != 0) then ("
+                f"{_EXPOSURE_UNDO} ({wanted}); outcome = \"adjusted\"); "
+                "outcome + \"|\" + was + \"|\" + ((theHold.SuperLevel()) as string))"
+            ) + ["", ""]
+            if res[0] == "activated":
+                notes.append(f"replaced the scene's {res[1]} with Physical_Camera_Exposure_Control so the Physical "
+                             "Camera EV100 takes effect" if res[1] else
+                             "activated Physical_Camera_Exposure_Control so Physical Camera EV100 takes effect")
+            elif res[0] == "adjusted":
+                notes.append("set Physical_Camera_Exposure_Control to follow the camera so its EV100 takes effect")
+            own_step = own_step or (res[0] in ("activated", "adjusted") and res[2].strip() == "0")
         elif kind == "corona":
-            # Count the enabled operators that took each value: a pipeline without one is not exposed by it.
-            parts = [
-                "(local r = renderers.current; local nEv = 0; local nWb = 0; if classof r == Corona do (",
-                "r.colorMap_enabled = true;",
-                "local op = r.colorMap_pipeline; local guard = 0;",
-                "while op != undefined and guard < 32 do (guard += 1;",
-            ]
+            # A reading pass counts the enabled operators each value reaches (a pipeline without one is
+            # not exposed by it) and whether anything differs; only then does the undo block write.
+            read, write = [], []
+            simple_ev = wb = None
             if "ev" in info:
                 simple_ev = math.log2(photo.LUMENS_PER_WATT_555NM / photo.SATURATION_K) - float(info["ev"])
-                parts.append(
-                    f"if isProperty op #colorMappingOperator_simpleExposure do "
-                    f"(op.colorMappingOperator_simpleExposure = {simple_ev:.6f}; "
-                    f"if op.colorMappingOperator_enabled do nEv += 1);"
-                )
+                read.append("if isProperty op #colorMappingOperator_simpleExposure do ("
+                            "if op.colorMappingOperator_enabled do nEv += 1; "
+                            "if prevEv == undefined do prevEv = op.colorMappingOperator_simpleExposure; "
+                            f"if abs (op.colorMappingOperator_simpleExposure - ({simple_ev:.6f})) > 0.00001 do need = true);")
+                write.append("if isProperty op #colorMappingOperator_simpleExposure do "
+                             f"op.colorMappingOperator_simpleExposure = {simple_ev:.6f};")
             if "wb" in info:
-                parts.append(
-                    f"if isProperty op #colorMappingOperator_colorTemperature do "
-                    f"(op.colorMappingOperator_colorTemperature = {float(info['wb']):.2f}; "
-                    f"if op.colorMappingOperator_enabled do nWb += 1);"
-                )
-            parts.append(
-                "op = if isProperty op #colorMappingOperator_nextOperator then op.colorMappingOperator_nextOperator else undefined"
-                ")); (nEv as string) + \" \" + (nWb as string))"
-            )
-            res = str(client.send_command(" ".join(parts), cmd_type="maxscript").get("result", "")).replace('"', "").split()
-            took = [int(x) if x.isdigit() else 0 for x in res] + [0, 0]
-            if "ev" in info:
-                notes.append(f"aligned Corona tone mapping exposure to EV100 {float(info['ev']):g}" if took[0] else
+                wb = float(info["wb"])
+                read.append("if isProperty op #colorMappingOperator_colorTemperature do ("
+                            "if op.colorMappingOperator_enabled do nWb += 1; "
+                            "if prevWb == undefined do prevWb = op.colorMappingOperator_colorTemperature; "
+                            f"if abs (op.colorMappingOperator_colorTemperature - ({wb:.2f})) > 0.01 do need = true);")
+                write.append("if isProperty op #colorMappingOperator_colorTemperature do "
+                             f"op.colorMappingOperator_colorTemperature = {wb:.2f};")
+            res = run(" ".join([
+                "(local r = renderers.current; local nEv = 0; local nWb = 0; local need = false; local wasOn = true;",
+                "local prevEv = undefined; local prevWb = undefined;",
+                "if classof r == Corona and isProperty r #colorMap_pipeline do (",
+                "wasOn = r.colorMap_enabled; if not wasOn do need = true;",
+                "local op = r.colorMap_pipeline; local guard = 0;",
+                "while op != undefined and guard < 32 do (guard += 1;", *read, _NEXT_OPERATOR + ");",
+                f"if need do {_EXPOSURE_UNDO} (r.colorMap_enabled = true; op = r.colorMap_pipeline; guard = 0;",
+                "while op != undefined and guard < 32 do (guard += 1;", *write, _NEXT_OPERATOR + ")));",
+                "(nEv as string) + \"|\" + (nWb as string) + \"|\" + (need as string) + \"|\" + (wasOn as string) + \"|\" +",
+                "((theHold.SuperLevel()) as string) + \"|\" + (prevEv as string) + \"|\" + (prevWb as string))",
+            ])) + [""] * 7
+            took_ev, took_wb = (int(x) if x.strip().isdigit() else 0 for x in res[:2])
+            changed = res[2].strip() == "true"
+
+            def was(text: str, now: float, tolerance: float) -> float | None:
+                """The value an operator had, when the call changed it."""
+                try:
+                    before = float(text)
+                except ValueError:
+                    return None
+                return before if changed and abs(before - now) > tolerance else None
+
+            if changed and res[3].strip() == "false":
+                notes.append("switched Corona's tone mapping on (it was off)")
+            if simple_ev is not None:
+                before = was(res[5], simple_ev, 1e-4)
+                notes.append(f"aligned Corona tone mapping exposure to EV100 {float(info['ev']):g}"
+                             + (f" (its Simple Exposure was {before:.4g})" if before is not None else "") if took_ev else
                              "Corona's tone mapping has no enabled Simple Exposure operator: the EV100 is on the camera's "
                              "ISO, f-stop and shutter only and exposes the frame through a Photographic Exposure operator")
-            if "wb" in info and not took[1]:
-                notes.append("Corona's tone mapping has no enabled White Balance operator: white_balance was not applied")
-    return notes
+            if wb is not None:
+                before = was(res[6], wb, 0.01)
+                if not took_wb:
+                    notes.append("Corona's tone mapping has no enabled White Balance operator: white_balance was not applied")
+                elif before is not None:
+                    notes.append(f"set Corona's tone mapping white balance to {wb:g} K (it was {before:g} K)")
+            own_step = own_step or (changed and res[4].strip() == "0")
+    return notes, own_step
 
 
 def _apply(ctx: dict[str, Any], preset: dict[str, Any], quality: str, settings: dict[str, Any] | None,
@@ -1648,9 +1788,12 @@ def _apply(ctx: dict[str, Any], preset: dict[str, Any], quality: str, settings: 
         compiler.add(kind, spec, index)
         slots.append(slot)
 
-    # On Arnold, Physical_Camera_Exposure_Control requires imagers not to be ignored.
-    if preset["id"] == "arnold" and any(e["kind"] == "physical" for e in compiler.post_exposure):
-        wanted_settings.setdefault("ignore_imagers", False)
+    # On Arnold, Physical_Camera_Exposure_Control requires imagers not to be ignored (where this
+    # MAXtoA has the switch: a setting the caller never named must not fail the call).
+    if (preset["id"] == "arnold" and "ignore_imagers" not in wanted_settings
+            and any(e["kind"] == "physical" for e in compiler.post_exposure)
+            and any(p["name"] == "ignore_imagers" for p in _inspect({"root": "renderer"}, ["ignore_imagers"])["properties"])):
+        wanted_settings["ignore_imagers"] = False
     written = compiler.settings(wanted_settings)
 
     if compiler.plan.empty and not compiler.post_exposure:
@@ -1666,7 +1809,15 @@ def _apply(ctx: dict[str, Any], preset: dict[str, Any], quality: str, settings: 
                     out[slot] = entry
         return out
     applied = api.native("native:plugin_patch", compiler.plan.payload()) if not compiler.plan.empty else {}
-    exposure_notes = _sync_exposure_control(compiler.post_exposure) if compiler.post_exposure else []
+    # The patch is committed from here on: nothing below may fail the call, or it would report a
+    # failure for work that is in the scene (and take a renderer switch back from under it).
+    exposure_notes: list[str] = []
+    exposure_step = False
+    if compiler.post_exposure:
+        try:
+            exposure_notes, exposure_step = _sync_exposure_control(compiler.post_exposure)
+        except Exception as exc:  # noqa: BLE001 - see above
+            exposure_notes = [f"the camera is set, but the scene's exposure control could not be aligned to it: {exc}"]
     resources = {r["id"]: r for r in applied.get("resources") or []}
     moved = {t["node_ref"]["name"]: t["matrix"] for t in applied.get("transforms") or []}
     schemas = compiler.schemas
@@ -1702,10 +1853,19 @@ def _apply(ctx: dict[str, Any], preset: dict[str, Any], quality: str, settings: 
     if written:
         bound = preset.get("settings") or {}
         names = sorted({presets.binding_of(bound[n])["param"] if n in bound else n for n in wanted_settings})
-        state = _inspect({"root": "renderer"}, names)
-        out["settings"] = {name: _round(state["values"].get(presets.binding_of(bound[name])["param"] if name in bound else name))
-                           for name in sorted(wanted_settings)}
-    out["undo"] = "one step"
+        try:
+            state = _inspect({"root": "renderer"}, names)
+            out["settings"] = {
+                name: _decode_setting(
+                    presets.binding_of(bound[name]) if name in bound else None,
+                    state["values"].get(presets.binding_of(bound[name])["param"] if name in bound else name),
+                )
+                for name in sorted(wanted_settings)
+            }
+        except Exception as exc:  # noqa: BLE001 - the change is committed; only this report failed
+            out["settings"] = {"committed": True, "read_error": str(exc)}
+    out["undo"] = ("two steps: the objects and settings, then the exposure control"
+                   if exposure_step and not compiler.plan.empty else "one step")
     return out
 
 

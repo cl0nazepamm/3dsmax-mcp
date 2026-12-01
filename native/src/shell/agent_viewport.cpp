@@ -377,18 +377,23 @@ void StopOctane() {
 bool ArnoldInstalled() {
     return RunMAXScript("(globalVars.isGlobal #MAXtoAViewportOps and MAXtoAViewportOps != undefined) as string")=="true";
 }
+// Setting ViewportFilter.ViewportID pins the interface to that view for the rest of the
+// session: it stops following the active viewport, also when the value it had is written
+// back. Zero lets it follow again, so every script below ends on this, whatever failed
+// before it (the value it had stands in where a Max does not take zero).
+const char* const kFollowActiveView = "try (ViewportFilter.ViewportID = 0) catch (ViewportFilter.ViewportID = prevId)";
 void EnableArnoldFilter() {
     if(arnoldFilterActive || viewID < 0) return;
     const std::string vid = std::to_string(viewID + 1);
     const std::string prev = RunMAXScript(
         "(if (globalVars.isGlobal #ViewportFilter and ViewportFilter != undefined) then ("
-        "local prevId = ViewportFilter.ViewportID; "
-        "ViewportFilter.ViewportID = " + vid + "; "
-        "local s = (ViewportFilter.Enabled as string) + \" \" + (ViewportFilter.ShowRenderable as string); "
+        "local prevId = ViewportFilter.ViewportID; local s = \"\"; "
+        "try (ViewportFilter.ViewportID = " + vid + "; "
+        "s = (ViewportFilter.Enabled as string) + \" \" + (ViewportFilter.ShowRenderable as string); "
         "ViewportFilter.Enabled = true; "
         "ViewportFilter.ShowRenderable = true; "
-        "ViewportFilter.CategoriesShowNone(); "
-        "ViewportFilter.ViewportID = prevId; s) else \"\")");
+        "ViewportFilter.CategoriesShowNone()) catch (); "
+        + kFollowActiveView + "; s) else \"\")");
     if(!prev.empty()) {
         std::istringstream iss(prev);
         std::string en, sr;
@@ -408,11 +413,11 @@ void RestoreArnoldFilter() {
         RunMAXScript(
             "(if (globalVars.isGlobal #ViewportFilter and ViewportFilter != undefined) do ("
             "local prevId = ViewportFilter.ViewportID; "
-            "ViewportFilter.ViewportID = " + vid + "; "
+            "try (ViewportFilter.ViewportID = " + vid + "; "
             "ViewportFilter.CategoriesShowAll(); "
             "ViewportFilter.ShowRenderable = " + arnoldFilterPrevRenderable + "; "
-            "ViewportFilter.Enabled = " + arnoldFilterPrevEnabled + "; "
-            "ViewportFilter.ViewportID = prevId); \"ok\")");
+            "ViewportFilter.Enabled = " + arnoldFilterPrevEnabled + ") catch (); "
+            + kFollowActiveView + "); \"ok\")");
     } catch(...) {}
 }
 void SetArnold(bool on) {

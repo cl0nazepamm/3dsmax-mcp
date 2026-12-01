@@ -10,6 +10,7 @@ from ._runtime import call, node_name
 __all__ = [
     "capture",
     "capture_viewport",
+    "capture_vfb",
     "open_viewport",
     "frame",
     "orbit",
@@ -86,6 +87,31 @@ def capture_viewport(
         max_height=max_height,
         source=source,
         capture_method=capture_method,
+    )
+
+
+_VFB_TARGETS = ("vray_vfb", "corona_vfb", "fstorm_vfb", "octane_vfb")
+
+
+def capture_vfb(
+    target: str,
+    crop: Sequence[int] | None = None,
+    max_width: int | None = None,
+    max_height: int | None = None,
+) -> Any:
+    """Capture an open renderer VFB window (`vray_vfb`, `corona_vfb`, `fstorm_vfb` or `octane_vfb`).
+
+    Never captures the desktop; pass the result to mx.show(...) inside run_python to view it.
+    """
+    if target not in _VFB_TARGETS:
+        raise ValueError(f"target must be one of {', '.join(_VFB_TARGETS)}, got {target!r}")
+    return call(
+        "capture_screen",
+        enabled=True,
+        target=target,
+        crop=_plain(crop),
+        max_width=max_width,
+        max_height=max_height,
     )
 
 

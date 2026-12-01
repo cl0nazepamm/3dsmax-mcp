@@ -194,7 +194,7 @@ def run_python(code: str, timeout_s: float = 300, where: str = "auto") -> dict:
 
     Objects (return a node: the sdk node inside Max, mx.Node outside): mx.box(name, width, length, height, pos=(x,y,z), pos_mode="ground"|"center"),
       mx.sphere(name, radius, pos, pos_mode), mx.cylinder(name, radius, height, pos, pos_mode),
-      mx.plane(name, width, length, pos, pos_mode), mx.create(type, name, params, pos, ...), mx.get(name),
+      mx.plane(name, width, length, pos, pos_mode), mx.create(type, name, params, pos, ...), mx.get(name, default),
       mx.find(pattern="Wall*", class_name=..., layer=...) -> [Node], mx.selection(), mx.scene() -> overview,
       mx.clone(target, mode, offset, count) -> [Node], mx.parent(child, parent), mx.select(*targets),
       mx.delete(*targets). pos_mode "ground" puts the base on pos, "center" the bbox center.
@@ -224,7 +224,8 @@ def run_python(code: str, timeout_s: float = 300, where: str = "auto") -> dict:
       Light kinds: rectangle, disk, sphere, cylinder, point, emitter. Never build renderer-specific light,
       sun or camera classes by hand; mx.help("render_setup") is the manual.
     View: mx.capture(views=["front", "three_quarter"], shading="clay", edges=True) returns the image file,
-      mx.open_viewport(), mx.frame(*targets), mx.orbit(yaw, pitch), mx.look(eye, target),
+      mx.capture_vfb("vray_vfb"|"corona_vfb"|"fstorm_vfb"|"octane_vfb"), mx.open_viewport(),
+      mx.frame(*targets), mx.orbit(yaw, pitch), mx.look(eye, target),
       mx.viewport_render(mode), mx.viewport_capture(), mx.viewport_stop_capture().
       Captures are not auto-shown: pass any capture result or path to mx.show(...) to view it with the reply.
     Any tool: mx.tools.<tool_name>(**arguments) returns that tool's result. mx.help() lists every tool by

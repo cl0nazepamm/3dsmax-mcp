@@ -28,7 +28,8 @@ def render_setup(
     renderer, Scanline included, gets the generic preset: 3ds Max photometric lights and the
     Physical camera, without sun, hdri or settings.
     Never write renderer-specific light classes by hand. Every argument is optional and
-    only what is given changes, in one undo step, verified by readback:
+    only what is given changes, in one undo step, verified by readback (the reply's `undo`
+    says when a camera's exposure control took a second step):
 
       render_setup()                              what this renderer offers and what the
                                                   scene has: kinds with their fields and
@@ -67,8 +68,10 @@ def render_setup(
           ev (EV100): number, "auto", or named preset ("sunny", "overcast", "studio", "office",
           "interior", "dusk"); or give iso, f_number and shutter (s) / shutter_speed (1/s), plus
           optional exposure_comp (stops). All renderers share the same EV100 sensor calibration
-          (pixel = L / (1.2 * 2^EV100)). Creating a camera without ev auto-exposes from the
-          call's sun/lights so frames do not blow out.
+          (pixel = L / (1.2 * 2^EV100)). Creating a camera without ev auto-exposes for the sun
+          and lights of the call and of the scene, so frames do not blow out. Where the EV100
+          needs the scene's exposure control or the renderer's tone mapping to follow, they are
+          set with it (undoable), and the camera's notes name what was replaced.
       render={"camera": "Cam", "size": [1280, 720]}
                                                   renders through that camera (with its EV100,
                                                   white balance and framing; active viewport when
@@ -88,7 +91,8 @@ def render_setup(
     intensity: give unit (lm, cd, nits, W, or renderer for the renderer's own number); it
     defaults to 1500 lm on all area/point lights (converted through the emitter's shape and
     measured per-renderer calibration). For one script with explicit per-renderer overrides:
-    intensity={"lm": 800, "fstorm": 30} uses the first entry the active renderer takes.
+    intensity={"fstorm": 30, "lm": 800} uses the first entry the active renderer takes; a
+    renderer's own id is its own number, never converted.
     native={"parameter": value} writes any other parameter of the object by its own name.
     Distances are scene units unless distance_unit is mm, cm, m, in or ft.
 

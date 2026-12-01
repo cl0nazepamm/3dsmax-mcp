@@ -1116,13 +1116,13 @@ def inspect_plugin_instance(name: str = "", detail: str = "normal", schema_versi
                             owner_ref: dict[str, Any] | None = None, query: str = "",
                             fields: list[Any] | None = None, limit: int = 25, offset: int = 0) -> str:
     """Inspect a live plugin. Version 1 preserves the legacy scene-node response.
-    schema_version=2 returns bounded native values, exact owner/property refs,
-    schema/state guards, controllers and traversable map references. Query names
-    or request fields; paginate with next_offset. owner_ref accepts returned refs,
-    {node:{name/handle/path},scope:base_object|material|modifier,modifier_index:1},
+    schema_version=2 (selected automatically when owner_ref is given) returns bounded native
+    values, exact owner/property refs, schema/state guards, controllers and traversable map
+    references. Query names or request fields; paginate with next_offset. owner_ref accepts
+    returned refs, {node:{name/handle/path},scope:base_object|material|modifier,modifier_index:1},
     {root:renderer}, or {root:environment}. Modifier indices are 1-based.
     """
-    if schema_version == 2:
+    if schema_version == 2 or owner_ref is not None:
         from ._plugin_schema import inspect
         target = owner_ref if owner_ref is not None else {"node": {"name": name}, "scope": "base_object"}
         return json.dumps(inspect(owner_ref=target, query=query, fields=fields, limit=limit, offset=offset))
