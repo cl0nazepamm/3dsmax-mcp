@@ -47,6 +47,7 @@ APPLICATION_PACKAGE_DST = (
 )
 
 MS_SERVER = ASSETS / "mcp_server.ms"
+MS_ABOUT = ASSETS / "mcp_about.py"
 CONFIG_SRC = ASSETS / "mcp_config.ini"
 CONFIG_DIR = Path(os.environ.get("LOCALAPPDATA", "")) / "3dsmax-mcp"
 CONFIG_DST = CONFIG_DIR / "mcp_config.ini"
@@ -209,6 +210,8 @@ def stage_bundle(dest: Path, allow_hot_shell: bool = False) -> tuple[list[int], 
 
     if MS_SERVER.exists():
         shutil.copy2(MS_SERVER, scripts_dir / "mcp_server.ms")
+    if MS_ABOUT.exists():
+        shutil.copy2(MS_ABOUT, scripts_dir / "mcp_about.py")
 
     (dest / "PackageContents.xml").write_text(
         package_contents_xml(pkg_version()), encoding="utf-8"
@@ -236,6 +239,31 @@ def package_differences(staging: Path, dest: Path) -> list[str]:
         if not target.is_file() or not filecmp.cmp(src, target, shallow=False):
             differences.append(str(relative))
     return differences
+
+
+RETIRED_USER_MACROS = (
+    "MCP-MCP_ToolSmokeTest.mcr",
+    "MCP-MCP_Claim_This_Max.mcr",
+    "MCP-MCP_Start.mcr",
+    "MCP-MCP_Stop.mcr",
+)
+
+
+def prune_retired_user_macros(local_app_data: Path | None = None) -> list[Path]:
+    """Delete retired MCP .mcr files from every 3ds Max userMacros profile."""
+    local = local_app_data or Path(os.environ.get("LOCALAPPDATA", ""))
+    profiles = local / "Autodesk" / "3dsMax"
+    if not profiles.is_dir():
+        return []
+    removed: list[Path] = []
+    for name in RETIRED_USER_MACROS:
+        for macro in profiles.glob(f"*/*/usermacros/{name}"):
+            try:
+                macro.unlink(missing_ok=True)
+                removed.append(macro)
+            except OSError:
+                pass
+    return removed
 
 
 def deploy_application_package(allow_hot_shell: bool = False) -> bool:
@@ -291,7 +319,11 @@ def deploy_application_package(allow_hot_shell: bool = False) -> bool:
     for year in missing:
         print(f"  SKIP: Contents/bin/mcp_bridge_{year}.gup (not built)")
     print("  OK: Contents/scripts/mcp_server.ms")
+    if MS_ABOUT.exists():
+        print("  OK: Contents/scripts/mcp_about.py")
     print(f"  OK: {APPLICATION_PACKAGE_DST}")
+    for macro in prune_retired_user_macros():
+        print(f"  PRUNED: {macro}")
     return True
 
 
