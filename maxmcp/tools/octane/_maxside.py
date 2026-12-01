@@ -312,8 +312,12 @@ def resolve_export_target(
     ext: str,
     path: Optional[str] = None,
     overwrite: bool = False,
+    name: Optional[str] = None,
 ) -> tuple[str, str, str, list[str]]:
     """Choose a dialog-free (out_dir, stem, full_path, warnings) for export.
+
+    `name` labels the file (and its folder) in place of the scene's own name; the export still
+    lands beside the scene file, or in the temp folder for an unsaved scene.
 
     For ORBX, Octane Studio locks any loaded .orbx file on Windows, and Max's
     OrbxLocalExport pops a modal confirmation dialog if the target file exists
@@ -327,7 +331,10 @@ def resolve_export_target(
     ext = "." + ext.lstrip(".")
     warnings: list[str] = []
     max_file = scene_info.get("max_file") or ""
-    default_stem = _safe_stem(os.path.splitext(os.path.basename(max_file))[0]) if max_file else "scene"
+    if name:
+        default_stem = _safe_stem(name)
+    else:
+        default_stem = _safe_stem(os.path.splitext(os.path.basename(max_file))[0]) if max_file else "scene"
 
     if path:
         abs_path = os.path.abspath(path)
@@ -344,7 +351,10 @@ def resolve_export_target(
             out_dir = os.path.join(tempfile.gettempdir(), "3dsmax-mcp", "octane_exports")
         stem = default_stem
 
-    os.makedirs(out_dir, exist_ok=True)
+    try:
+        os.makedirs(out_dir, exist_ok=True)
+    except OSError as exc:
+        raise MaxOctaneError(f"Cannot create the export folder {out_dir}: {exc}") from exc
     candidate = os.path.join(out_dir, stem + ext)
 
     if os.path.exists(candidate):
@@ -389,10 +399,7 @@ def export_orbx(
     under undo off, and restores everything in finally:.
     """
     info = get_scene_info(client)
-    info_for_name = dict(info)
-    if name:
-        info_for_name["max_file"] = _safe_stem(name) + ".max"
-    out_dir, stem, out_path, warnings = resolve_export_target(info_for_name, ".orbx", path=path, overwrite=overwrite)
+    out_dir, stem, out_path, warnings = resolve_export_target(info, ".orbx", path=path, overwrite=overwrite, name=name)
 
     frame_list: Optional[list[int]] = None
     use_anim = False
@@ -400,8 +407,8 @@ def export_orbx(
     end_frame = float(info["frame"])
     if frames is not None:
         frame_list = runner.expand_frames(frames)
-        start_frame = float(frame_list[0])
-        end_frame = float(frame_list[-1])
+        start_frame = float(min(frame_list))
+        end_frame = float(max(frame_list))
         use_anim = len(frame_list) > 1 or start_frame != float(info["frame"])
 
     # Normalize node/layer filters

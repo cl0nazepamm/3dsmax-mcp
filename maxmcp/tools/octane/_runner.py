@@ -172,18 +172,25 @@ def frame_to_seconds(frame: float, start_frame: float, fps: float) -> float:
 
 
 def expand_frames(frames: Any) -> list[int]:
-    """Normalize a frame specification into a sorted list of integer frames.
+    """Normalize a frame specification into a list of integer frames.
 
     Accepts:
       - int: [frame]
       - (start, end) or [start, end]: inclusive range step 1
       - (start, end, step): inclusive range with positive step
-      - list of 3+ ints (explicit frames): used directly
+      - {"start": s, "end": e, "step": n}: the same range where a tuple cannot travel (JSON
+        turns it into a list of three, which reads as three explicit frames)
+      - list of 3+ ints (explicit frames): used directly, in the order given
     """
     if isinstance(frames, bool):
         raise ValueError("frames cannot be a boolean")
     if isinstance(frames, int):
         return [frames]
+    if isinstance(frames, dict):
+        unknown = sorted(set(frames) - {"start", "end", "step"})
+        if unknown or "start" not in frames or "end" not in frames:
+            raise ValueError(f"a frames dict is {{'start': s, 'end': e, 'step': n}}, got {frames!r}")
+        return expand_frames((frames["start"], frames["end"], frames.get("step", 1)))
     if isinstance(frames, (tuple, list)):
         if len(frames) == 0:
             raise ValueError("frames cannot be empty")

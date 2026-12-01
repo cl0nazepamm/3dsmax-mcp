@@ -312,31 +312,104 @@ def plan_sync(
     }
 
 
+def _graft(new: ocs_mod.Scene, graph: ET.Element, node: ET.Element,
+           replacing: Optional[ET.Element] = None) -> tuple[ET.Element, dict[str, str]]:
+    """Put a copy of `node`, a top-level node of an old scene, into `graph` of `new`.
+
+    Node ids are per file. The copy stands under the id of the node it replaces (what links to
+    that one keeps working) and its other nodes take ids the new file does not use. Returns
+    `(clone, renumbered)` so external pins can be rewired once every grafted node is in `graph`.
+    """
+    clone = copy.deepcopy(node)
+    taken = {n.get("id") or "" for n in new.root.iter("node")} | {n.get("id") or "" for n in clone.iter("node")}
+    spare = max((int(i) for i in taken if i.isdigit()), default=0)
+    renumbered: dict[str, str] = {}
+    for sub in clone.iter("node"):
+        if sub is clone and replacing is not None and replacing.get("id"):
+            fresh = replacing.get("id") or ""
+        else:
+            spare += 1
+            fresh = str(spare)
+        orig_id = sub.get("id")
+        if orig_id:
+            renumbered[orig_id] = fresh
+        sub.set("id", fresh)
+    if replacing is not None:
+        index = list(graph).index(replacing)
+        graph.remove(replacing)
+        graph.insert(index, clone)
+    else:
+        graph.append(clone)
+    new._by_id = None
+    return clone, renumbered
+
+
+def _rewire_grafted_pins(
+    old: ocs_mod.Scene,
+    tops: dict[tuple[str, str], ET.Element],
+    clone: ET.Element,
+    renumbered: dict[str, str],
+) -> None:
+    """Rewire internal and external `<pin connect='...'>` references on a grafted clone."""
+    for pin in clone.iter("pin"):
+        ref = pin.get("connect")
+        if ref is None:
+            continue
+        if ref in renumbered:
+            pin.set("connect", renumbered[ref])
+            continue
+        target = old.node(ref)
+        match = tops.get((target.get("name") or "", target.get("type") or "")) if target is not None else None
+        pin.set("connect", (match.get("id") or "-1") if match is not None else "-1")
+
+
 def update_base_ocs(
     base_path: str,
     max_now_path: str,
-    conflict_nodes: set[tuple[str, str]],
+    held_nodes: set[tuple[str, str]],
+    kept_removed: Optional[set[tuple[str, str]]] = None,
+    unadded: Optional[set[tuple[str, str]]] = None,
 ) -> None:
-    """Advance base.ocs to max_now while preserving base nodes that had unresolved conflicts.
+    """Advance base.ocs to max_now for what the sync carried into Octane, and no further.
 
-    This way applied changes won't re-apply on the next sync, while unresolved conflicts
-    remain visible until the user resolves them.
+    Nodes are (name, type name). The base is what the next sync measures Max's changes from, so
+    whatever did not arrive has to stay different from Max in it:
+      held_nodes: a conflict, or a change that was skipped or failed. The node keeps its old base.
+      kept_removed: removed in Max but still in Octane (remove=False, or the removal failed). It
+        stays in the base, so the removal is offered again.
+      unadded: added in Max but not imported. It stays out of the base, so the add is offered again.
+    Applied changes do not re-apply either way: the next sync finds Octane already at Max's value.
     """
-    if not conflict_nodes:
+    kept_removed = kept_removed or set()
+    unadded = unadded or set()
+    if not (held_nodes or kept_removed or unadded):
         import shutil
         shutil.copy2(max_now_path, base_path)
         return
 
+    def named(element: ET.Element) -> tuple[str, str]:
+        return (element.get("name") or "", ocs_mod.type_name(element.get("type")))
+
     old_base = ocs_mod.Scene(base_path)
     new_base = ocs_mod.Scene(max_now_path)
     kb, _ = _node_key_map(old_base)
+    old_nodes = {named(element): element for element in kb.values()}
     ng = new_base.scene_graph()
     if ng is not None:
+        grafted: list[tuple[ET.Element, dict[str, str]]] = []
         for child in list(ng.findall("node")):
-            key = (child.get("name") or "", ocs_mod.type_name(child.get("type")))
-            raw_key = (child.get("name") or "", child.get("type") or "")
-            if key in conflict_nodes and raw_key in kb:
-                idx = list(ng).index(child)
+            key = named(child)
+            if key in unadded and key not in old_nodes:
                 ng.remove(child)
-                ng.insert(idx, copy.deepcopy(kb[raw_key]))
+                new_base._by_id = None
+            elif key in held_nodes and key in old_nodes:
+                grafted.append(_graft(new_base, ng, old_nodes[key], replacing=child))
+        present = {named(child) for child in ng.findall("node")}
+        for key in sorted(kept_removed):
+            if key in old_nodes and key not in present:
+                grafted.append(_graft(new_base, ng, old_nodes[key]))
+        if grafted:
+            tops = {(n.get("name") or "", n.get("type") or ""): n for n in ng.findall("node")}
+            for clone, renumbered in grafted:
+                _rewire_grafted_pins(old_base, tops, clone, renumbered)
     new_base.save(base_path)

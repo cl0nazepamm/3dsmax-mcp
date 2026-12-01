@@ -175,8 +175,13 @@ local before = film and film:getPinValue(octane.P_RESOLUTION)
 if w > 0 and film then film:setPinValue(octane.P_RESOLUTION, {w, h}) end
 octane.file.createDirectory(outDir)
 
+-- arg[13], when given, is the exact frames to render ("1,5,20"): a list need not be a range.
 local frames = {}
-for f = first, last, step do frames[#frames + 1] = f end
+if arg[13] and #arg[13] > 0 then
+  for token in arg[13]:gmatch("[^,]+") do frames[#frames + 1] = tonumber(token) end
+else
+  for f = first, last, step do frames[#frames + 1] = f end
+end
 local done, lastPath, stopped = 0, "", nil
 for i, f in ipairs(frames) do
   if job and job.cancelled() then stopped = "cancelled" break end
@@ -392,15 +397,32 @@ print("imported_json=" .. octane.json.encode(summary))
 # arg[6]: JSON array of allowed project paths (this link's own workspace/exports)
 # arg[7]: resolution width (0 to skip)
 # arg[8]: resolution height (0 to skip)
+# arg[9]: "1" when the caller itself passed discard=True: only then may mode=="new" start over a
+#         workspace file that Octane saved (an "update" opens that file instead, never blanks it)
 SEND_REFERENCE = PICK_TARGET + r"""
 local path, refName, mode, wsPath = arg[1], arg[2], arg[3], arg[4]
 local discard, allowedJson = arg[5] == "1", arg[6] or "[]"
 local resW, resH = tonumber(arg[7]) or 0, tonumber(arg[8]) or 0
+-- arg[5] lets the open project go (always, on our own headless Octane); only the caller's own
+-- discard=True, arg[9], lets a workspace file that was saved with lookdev be started over.
+local replaceWorkspace = arg[9] == "1"
 
 local sg = octane.project.getSceneGraph()
 local current = (octane.project.getCurrentProject() or "")
 local currentNorm = current:gsub("\\", "/"):lower()
 local curItems = #sg:getOwnedItems()
+local wsNorm = (wsPath or ""):gsub("\\", "/"):lower()
+local BLANK = "<?xml version='1.0' encoding='utf-8'?>\n<OCS2 version='15050000'>\n <graph id='1' type='1' name='Scene'/>\n</OCS2>\n"
+
+-- True when the workspace file holds more than the blank scene a first send writes: Octane saved
+-- it, so it carries the user's lookdev.
+local function workspaceSaved()
+  local fh = io.open(wsPath, "rb")
+  if not fh then return false end
+  local data = fh:read("*a") or ""
+  fh:close()
+  return #data > 0 and data ~= BLANK
+end
 
 local allowed = {}
 if wsPath and #wsPath > 0 then allowed[wsPath:gsub("\\", "/"):lower()] = true end
@@ -411,6 +433,16 @@ if okDec and type(list) == "table" then
       allowed[p:gsub("\\", "/"):lower()] = true
     end
   end
+end
+
+-- An open project that is not one of this link's is the user's: it goes only with discard.
+local function refuseOpenProject()
+  if curItems > 0 and not allowed[currentNorm] and not discard then
+    local projLabel = (#current > 0) and current or "(unsaved project)"
+    print("refused=Studio has " .. projLabel .. " open with " .. curItems .. " items; ask before discarding it (pass discard=True to replace)")
+    return true
+  end
+  return false
 end
 
 local function findRefByName(graph, name)
@@ -461,6 +493,27 @@ end
 -- In-place update when updating an existing reference node in the open scene
 if mode == "update" then
   local existing = findRefByName(sg, refName)
+  if not existing then
+    if currentNorm == wsNorm and curItems > 0 then
+      -- The workspace is already open with live items (saved or not): keep it and put the
+      -- reference back beside what is there instead of starting over.
+      mode = "append"
+    elseif workspaceSaved() then
+      -- The reference is not in the open scene, and its workspace was saved with lookdev: that
+      -- file is where the reference goes back, never started over.
+      if currentNorm ~= wsNorm then
+        if refuseOpenProject() then return 0 end
+        if not octane.project.load(wsPath, function() return nil end) then
+          print("loaded=false")
+          return 0
+        end
+        sg = octane.project.getSceneGraph()
+        existing = findRefByName(sg, refName)
+      end
+      -- Renamed or deleted in Octane: a new reference node goes in beside what is there.
+      if not existing then mode = "append" end
+    end
+  end
   if existing then
     existing:setAttribute(octane.A_EXTERNAL_REFERENCE_PATH, path, false)
     existing:setAttribute(octane.A_LOAD_REFERENCE, true, true)
@@ -487,19 +540,20 @@ if mode == "update" then
     print("imported_json=" .. octane.json.encode(summary))
     return 0
   end
-  -- If the reference node is no longer in the open scene, fall through to mode="new"
-  mode = "new"
+  -- No reference node and no saved workspace to bring it back into: start the workspace
+  if mode == "update" then mode = "new" end
 end
 
 if mode == "new" then
-  if curItems > 0 and not allowed[currentNorm] and not discard then
-    local projLabel = (#current > 0) and current or "(unsaved project)"
-    print("refused=Studio has " .. projLabel .. " open with " .. curItems .. " items; ask before discarding it (pass discard=True to replace)")
+  if refuseOpenProject() then return 0 end
+  if workspaceSaved() and not replaceWorkspace then
+    print("refused_kind=workspace")
+    print("refused=" .. wsPath .. " is a saved Octane workspace: a new send would start it over and lose its lookdev")
     return 0
   end
   -- Load a clean blank .ocs workspace so Studio is NEVER trapped inside an .orbx package
   local fh = assert(io.open(wsPath, "wb"))
-  fh:write("<?xml version='1.0' encoding='utf-8'?>\n<OCS2 version='15050000'>\n <graph id='1' type='1' name='Scene'/>\n</OCS2>\n")
+  fh:write(BLANK)
   fh:close()
   local okLoad = octane.project.load(wsPath, function() return nil end)
   if not okLoad then

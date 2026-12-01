@@ -27,6 +27,18 @@ class HeadlessError(RuntimeError):
     pass
 
 
+# A job id is joined into the queue's folders, so it is a plain name and never a path. The ids
+# submit() makes have the second, stricter form: start() clears only files named like them.
+_JOB_NAME = re.compile(r"[A-Za-z0-9_-]{1,128}")
+_OWN_JOB = re.compile(r"\d{19}-[a-z0-9]+-[0-9a-f]{6}")
+
+
+def _job_name(job_id: Any) -> str:
+    if not isinstance(job_id, str) or not _JOB_NAME.fullmatch(job_id):
+        raise HeadlessError(f"not a headless job id: {job_id!r}")
+    return job_id
+
+
 # ---- finding Octane ---------------------------------------------------------
 
 def _version_key(path: str) -> tuple[int, int, int, int]:
@@ -162,6 +174,10 @@ class Headless:
             os.makedirs(self._path(sub), exist_ok=True)
         for sub in ("jobs", "cancel"):
             for name in os.listdir(self._path(sub)):
+                # Only what an earlier server left: a queue folder is the caller's to name, and
+                # anything else in it is not ours to delete.
+                if not _OWN_JOB.fullmatch(name[:-5] if sub == "jobs" and name.endswith(".json") else name):
+                    continue
                 try:
                     os.remove(self._path(sub, name))
                 except OSError:
@@ -229,7 +245,10 @@ class Headless:
             (pump or time.sleep)(0.5)
             return {"stopped": not self.running(), "how": f"killed (no word from it for {state['age']:.0f} s)"}
         if state.get("job"):
-            self.cancel(state["job"])
+            try:
+                self.cancel(state["job"])
+            except HeadlessError:  # the stop file below ends the server whatever it is running
+                pass
         with open(self._path("stop"), "w", encoding="utf-8"):
             pass
         deadline = time.time() + wait
@@ -264,7 +283,7 @@ class Headless:
 
     def result(self, job_id: str) -> Optional[dict[str, Any]]:
         """The finished job's result dict, or None."""
-        return runner.read_json(self._path("results", job_id + ".json"))
+        return runner.read_json(self._path("results", _job_name(job_id) + ".json"))
 
     def job_state(self, job_id: str) -> str:
         if self.result(job_id) is not None:
@@ -298,6 +317,7 @@ class Headless:
             job_id = (self.state() or {}).get("job")
             if not job_id:
                 return None
+        job_id = _job_name(job_id)
         queued = self._path("jobs", job_id + ".json")
         if os.path.exists(queued):
             os.remove(queued)
@@ -358,8 +378,10 @@ class Headless:
         project: Optional[str] = None,
         fps: Optional[float] = None,
         start_frame: Optional[float] = None,
+        frames: Optional[Sequence[int]] = None,
     ) -> str:
-        """Queue a frame range. Returns the job id at once; poll() reports progress and the result."""
+        """Queue a frame range, or exactly `frames` when given (first, last and step then only
+        label the job). Returns the job id at once; poll() reports progress and the result."""
         if image_format not in FORMATS:
             raise HeadlessError(f"image format must be one of {', '.join(FORMATS)}")
         project = project or (self.state() or {}).get("project") or ""
@@ -369,9 +391,10 @@ class Headless:
         use_fps = float(fps) if fps is not None else m_fps
         use_start = float(start_frame) if start_frame is not None else m_start
         step_i = max(1, int(step))
-        frames = len(range(int(first), int(last) + 1, step_i))
-        if frames == 0:
-            raise HeadlessError(f"no frames between {first} and {last}")
+        exact = [int(f) for f in frames] if frames is not None else None
+        count = len(exact) if exact is not None else len(range(int(first), int(last) + 1, step_i))
+        if count == 0:
+            raise HeadlessError("no frames to render" if exact is not None else f"no frames between {first} and {last}")
         w, h = size or (0, 0)
         prefix = prefix or os.path.splitext(os.path.basename(project))[0]
         args = [
@@ -388,10 +411,12 @@ class Headless:
             int(w),
             int(h),
         ]
+        if exact is not None:
+            args.append(",".join(str(f) for f in exact))
         return self.submit(
             lua_jobs.RENDER_FRAMES,
             args,
-            timeout=frames * (int(max_seconds) + 120) + 300,
+            timeout=count * (int(max_seconds) + 120) + 300,
             kind="render",
         )
 

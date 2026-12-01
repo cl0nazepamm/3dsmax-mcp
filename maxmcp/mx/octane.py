@@ -9,15 +9,30 @@ from ._runtime import call
 __all__ = ["octane"]
 
 
+def _frames(frames: Any) -> Any:
+    """A frame spec as it travels to the tool. A (start, end, step) tuple goes as the range dict:
+    as a list of three it would read as three explicit frames."""
+    if isinstance(frames, tuple):
+        if len(frames) == 3:
+            return {"start": frames[0], "end": frames[1], "step": frames[2]}
+        return list(frames)
+    return frames
+
+
 def status(
     target: str = "studio",
     *,
     url: Optional[str] = None,
     queue: Optional[str] = None,
     start: bool = False,
+    stop: bool = False,
 ) -> dict[str, Any]:
-    """Inspect Octane Studio or headless Octane status (endpoint, open project, running job)."""
-    return call("octane_status", target=target, url=url, queue=queue, start=start)
+    """Inspect Octane Studio or headless Octane status (endpoint, open project, running job).
+
+    On target="headless", start=True starts the job server and stop=True ends it (freeing its
+    GPU and licence; it otherwise idles out after 30 minutes).
+    """
+    return call("octane_status", target=target, url=url, queue=queue, start=start, stop=stop)
 
 
 def lua(
@@ -70,7 +85,7 @@ def send(
     so you are never trapped inside the .orbx, can append multiple ORBX exports side by side, and
     re-sending via `link=` swaps only that reference node in place.
     """
-    frames_arg = list(frames) if isinstance(frames, tuple) else frames
+    frames_arg = _frames(frames)
     nodes_arg = list(nodes) if isinstance(nodes, tuple) else nodes
     if isinstance(nodes_arg, list):
         nodes_arg = [int(n.handle) if hasattr(n, "handle") else n for n in nodes_arg]
@@ -134,8 +149,11 @@ def render(
     prefix: Optional[str] = None,
     gpus: Optional[Sequence[int]] = None,
 ) -> dict[str, Any]:
-    """Render frames from a sent link in Octane (checks GPU + Max Octane viewport first)."""
-    frames_arg = list(frames) if isinstance(frames, tuple) else frames
+    """Render frames from a sent link in Octane (checks GPU + Max Octane viewport first).
+
+    frames: one frame, (start, end), (start, end, step), or a list of three or more exact frames.
+    """
+    frames_arg = _frames(frames)
     size_arg = [int(size[0]), int(size[1])] if size is not None else None
     return call(
         "octane_render",

@@ -1,6 +1,6 @@
-"""Octane Standalone bridge tools: status and raw Lua execution (Phase 1).
+"""Octane Standalone bridge tools: status, raw Lua, send, render, jobs, compare and sync.
 
-Both tools run identically in the MCP server process and inside 3ds Max's Python.
+They run identically in the MCP server process and inside 3ds Max's Python.
 """
 
 from __future__ import annotations
@@ -51,6 +51,7 @@ def octane_status(
     url: Optional[str] = None,
     queue: Optional[str] = None,
     start: bool = False,
+    stop: bool = False,
 ) -> dict[str, Any]:
     """Inspect Octane Standalone status: Studio MCP endpoint or headless job server.
 
@@ -59,8 +60,14 @@ def octane_status(
     url: override Studio MCP URL (only for target="studio").
     queue: override headless queue folder (only for target="headless").
     start: when True on target="headless", start the headless server if it is not running.
+    stop: when True on target="headless", end the headless server (a running job is cancelled),
+      which frees its GPU memory and licence at once; left alone it exits after 30 idle minutes.
     """
     t = _validate_target(target)
+    if start and stop:
+        raise ValueError("start and stop cannot both be True")
+    if stop and t != "headless":
+        raise ValueError("stop is for target='headless': Studio is the user's own application")
     if t == "studio":
         endpoint = url or studio_mod.DEFAULT_URL
         st = studio_mod.Studio(endpoint)
@@ -96,16 +103,22 @@ def octane_status(
         }
 
     h = headless_mod.Headless(queue or headless_mod.QUEUE)
+    stopped: Optional[dict[str, Any]] = None
+    if stop:
+        stopped = h.stop(pump=client.pause)
     if start and not h.running():
         st_info = h.ensure_ready(pump=client.pause)
     else:
         st_info = h.status()
-    return {
+    out: dict[str, Any] = {
         "target": "headless",
         "reachable": bool(st_info.get("ready")),
         **st_info,
         "available_executables": headless_mod.find_executables(),
     }
+    if stopped is not None:
+        out["stopped"] = stopped
+    return out
 
 
 @mcp.tool()
@@ -222,23 +235,33 @@ def octane_send(
     into: "new" (default; loads into a fresh Octane scene) or "append" (imports beside what is
       already open in Octane without replacing it; skips duplicate render targets unless asked).
     discard: required (True) when into="new" would replace an unrelated non-empty project open
-      in Studio. Ignored for headless (our own process) and when re-sending into the same `link`.
+      in Studio, or start over a reference workspace that Octane saved (its lookdev). The open
+      project never needs it on headless (our own process) or when re-sending into the same `link`.
     parts: append only (when reference=False) — optional subset of
       ["geometry", "materials", "lights", "camera", "render_settings"].
-    frames: optional frame or range, e.g. 10 or (0, 100). Bakes animation for OCS; sets ORBX range.
-    path: optional export folder or file path.
+    frames: optional frame or range, e.g. 10, (0, 100) or {"start": 0, "end": 100, "step": 5}.
+      Bakes animation for OCS; sets ORBX range.
+    path: optional export folder or file path. Without it the export goes beside the scene file
+      (the temp folder for an unsaved scene).
     nodes: ORBX selective export — "selected", a node name/glob, or a list of names/globs/handles.
     layers: ORBX selective export — Max layer name/glob or list of layer names/globs.
-    name: optional label for the exported file and GT_REFERENCE node (e.g. "car", "speaker").
-    reference: when True (default for ORBX -> Studio when parts is None), loads the export as a
+    name: optional label for the exported file, its folder and the GT_REFERENCE node (e.g. "car", "speaker").
+    reference: when True (default for ORBX -> Studio when parts is None; a re-send with `link=`
+      keeps what the link was sent as), loads the export as a
       GT_REFERENCE node inside a clean .ocs workspace wired into a "Max Sources" Geometry Group so
       Studio is never trapped inside an .orbx package and multiple ORBX exports combine cleanly.
-      Re-sending with `link=` updates that reference node in place without touching Studio lookdev.
+      Re-sending with `link=` updates that reference node in place without touching Studio lookdev:
+      a saved workspace that is not open is opened, and a reference node that was renamed or
+      deleted in Octane comes back as a new node beside what is there.
     include_children: when True (default), `nodes` includes descendants in the hierarchy.
     include_lights: include Max lights in selective ORBX export (defaults to False when filtering, True otherwise).
+    close_ipr: OCS only — close Max's Octane IPR after the dump (default) so Max frees the GPU
+      before Octane loads the scene.
     link: optional previous link dict or path; recognizes re-sends without needing discard=True.
     overwrite: when True, attempts to replace the target filename if unlocked; locked files still
       auto-version so Max never pops an overwrite dialog.
+    url: Studio's MCP endpoint when it is not the default (or the link's).
+    queue: the headless job server's queue folder when it is not the default (or the link's).
     """
     import json as _json
     import os
@@ -283,9 +306,13 @@ def octane_send(
         if name is None and existing_link.get("ref_node"):
             name = str(existing_link["ref_node"])
 
-    # Default reference mode: True for ORBX -> Studio (unless parts filtering was explicitly requested)
+    # Default reference mode: what the link was sent as on a re-send, else True for ORBX -> Studio
+    # (unless parts filtering was explicitly requested)
     if reference is None:
-        use_reference = (m == "orbx" and t == "studio" and clean_parts is None)
+        if existing_link is not None and existing_link.get("reference") is not None and clean_parts is None:
+            use_reference = bool(existing_link["reference"])
+        else:
+            use_reference = (m == "orbx" and t == "studio" and clean_parts is None)
     else:
         use_reference = bool(reference)
         if use_reference and clean_parts is not None:
@@ -402,6 +429,9 @@ def octane_send(
                     _json.dumps(allowed_projects),
                     str(int(res_wh[0]) if len(res_wh) >= 2 else 0),
                     str(int(res_wh[1]) if len(res_wh) >= 2 else 0),
+                    # The caller's own discard: effective_discard is always on for headless, and
+                    # that must not start over a workspace file saved with lookdev.
+                    "1" if discard else "0",
                 ],
                 timeout=600,
                 url=endpoint,
@@ -440,12 +470,21 @@ def octane_send(
 
     fields = lua_jobs.fields(out_text)
     if "refused" in fields:
-        return {
+        refusal: dict[str, Any] = {
             "status": "error",
             "code": "SCENE_CONFLICT",
             "error": str(fields["refused"]),
             "details": {"export_path": export_path},
         }
+        if fields.get("refused_kind") == "workspace" and workspace_ocs:
+            link_json = os.path.join(os.path.dirname(workspace_ocs), "link.json")
+            link_shown = link_json.replace("\\", "/")
+            refusal["hint"] = (
+                (f'Pass link="{link_shown}" to update its reference in place' if os.path.isfile(link_json)
+                 else "Send under another name")
+                + ", or discard=True once the user agrees to lose that workspace."
+            )
+        return refusal
     if (mode == "new" or use_reference) and fields.get("loaded") != "true":
         return {
             "status": "error",
@@ -553,6 +592,9 @@ def octane_render(
     Checks that Max's Octane viewport is not rendering and GPU utilization is below 40%
     unless allow_concurrent=True. Sequences default to target="headless" so 3ds Max
     stays responsive; single frames default to the link's target.
+
+    frames: one frame, [start, end] (a range), {"start": 0, "end": 100, "step": 5}, or a list of
+      three or more exact frames, rendered as given on either target. Default: the link's range.
     """
     import os
 
@@ -620,15 +662,14 @@ def octane_render(
                 if not loaded.get("ok"):
                     return {"status": "error", "error": f"Headless Octane could not load {export_path}: {loaded.get('text')}"}
 
-            first, last = frame_list[0], frame_list[-1]
-            step = (frame_list[1] - frame_list[0]) if len(frame_list) > 1 else 1
-            if step <= 0:
-                step = 1
+            # The job renders exactly frame_list: a list of frames is not always a range.
+            first, last = min(frame_list), max(frame_list)
+            ranged = frame_list == list(range(first, last + 1))
             job_id = h.render(
                 use_out_dir,
                 first,
                 last,
-                step=step,
+                frames=frame_list,
                 size=use_size,
                 samples=int(samples),
                 max_seconds=int(max_seconds),
@@ -641,6 +682,10 @@ def octane_render(
         except headless_mod.HeadlessError as exc:
             return {"status": "error", "error": str(exc)}
 
+        # frames is the span, as before; frame_list spells out a job that is not that whole range.
+        asked_frames: dict[str, Any] = {"frames": [first, last], "frame_count": len(frame_list)}
+        if not ranged:
+            asked_frames["frame_list"] = list(frame_list)
         if wait and float(wait) > 0:
             h.wait(job_id, float(wait), pump=client.pause)
             polled = h.poll(job_id)
@@ -650,7 +695,7 @@ def octane_render(
                 "job_id": job_id,
                 "queue": h.queue,
                 "out_dir": use_out_dir,
-                "frames": [first, last],
+                **asked_frames,
                 **polled,
             }
         return {
@@ -659,7 +704,7 @@ def octane_render(
             "job_id": job_id,
             "queue": h.queue,
             "out_dir": use_out_dir,
-            "frames": [first, last],
+            **asked_frames,
             "samples": int(samples),
             "image_format": fmt,
         }
@@ -709,12 +754,16 @@ def octane_job(
 ) -> dict[str, Any]:
     """Check progress or collect the result of a headless Octane job."""
     h = headless_mod.Headless(queue or headless_mod.QUEUE)
-    if wait and float(wait) > 0:
-        h.wait(job_id, float(wait), pump=client.pause)
-    polled = h.poll(job_id)
+    try:
+        if wait and float(wait) > 0:
+            h.wait(job_id, float(wait), pump=client.pause)
+        polled = h.poll(job_id)
+        state = h.job_state(job_id)
+    except headless_mod.HeadlessError as exc:  # an id that is not one: nothing was looked up
+        return {"status": "error", "code": "BAD_PARAM", "error": str(exc)}
     return {
         "job_id": job_id,
-        "state": h.job_state(job_id),
+        "state": state,
         "queue": h.queue,
         **polled,
     }
@@ -727,7 +776,10 @@ def octane_cancel(
 ) -> dict[str, Any]:
     """Cancel a queued or running headless Octane job (default: currently running job)."""
     h = headless_mod.Headless(queue or headless_mod.QUEUE)
-    cancelled_id = h.cancel(job_id)
+    try:
+        cancelled_id = h.cancel(job_id)
+    except headless_mod.HeadlessError as exc:  # an id that is not one: nothing was touched
+        return {"status": "error", "code": "BAD_PARAM", "error": str(exc)}
     return {
         "cancelled": bool(cancelled_id),
         "job_id": cancelled_id,
@@ -806,7 +858,13 @@ def octane_sync(
 
     Compares three versions: base (last sent), Max now (fresh OCS export), and Octane now.
     Changes where Octane still holds the base value are applied; changes where Octane also
-    differs from base are reported as conflicts and Octane's value is preserved.
+    differs from base are reported as conflicts and Octane's value is preserved. What did not
+    arrive (a conflict, a skipped change, a removal without remove=True) is offered again by the
+    next sync.
+
+    A preview keeps its export in the temp folder and leaves Max's Octane IPR open, since the
+    apply that follows exports again; both pause Max's Octane render for the dump (paused_max).
+    close_ipr (apply only) closes the IPR afterwards so Max frees the GPU.
     """
     import json as _json
     import os
@@ -835,16 +893,24 @@ def octane_sync(
     endpoint = link_data.get("url") or studio_mod.DEFAULT_URL
     h_queue = link_data.get("queue") or headless_mod.QUEUE
 
-    # 1. Fresh OCS export from Max (pause & close Max IPR after dumping to free GPU/VRAM)
     export_dir = os.path.dirname(os.path.abspath(str(link_data.get("export_path") or base_ocs)))
-    try:
-        fresh = maxside.export_ocs(client, path=export_dir, overwrite=False, pause_render=True, close_ipr=bool(close_ipr))
-    except maxside.MaxOctaneError as exc:
-        return {"status": "error", "error": str(exc)}
-    fresh_path = str(fresh["path"])
-
-    # 2. Read live Octane scene XML via EXPORT_SG_XML to a temp file
     with tempfile.TemporaryDirectory(prefix="maxmcp_oct_sync_") as tmp_dir:
+        # 1. Fresh OCS export from Max. An apply keeps it beside the link and closes Max's IPR
+        #    after the dump to free GPU/VRAM; a preview only looks, so its export goes with the
+        #    temp folder and the IPR stays for the apply that has to export again.
+        try:
+            fresh = maxside.export_ocs(
+                client,
+                path=export_dir if apply else os.path.join(tmp_dir, "max_now"),
+                overwrite=False,
+                pause_render=True,
+                close_ipr=bool(close_ipr) and bool(apply),
+            )
+        except maxside.MaxOctaneError as exc:
+            return {"status": "error", "error": str(exc)}
+        fresh_path = str(fresh["path"])
+
+        # 2. Read live Octane scene XML via EXPORT_SG_XML to a temp file
         oct_xml_path = os.path.join(tmp_dir, "octane_now.ocs")
         try:
             _run_target_lua(
@@ -864,6 +930,7 @@ def octane_sync(
         oct_scene = ocs_mod.Scene(oct_xml_path)
 
         plan = sync_mod.plan_sync(base_scene, max_scene, oct_scene)
+        planned_added = {(item["node"], item["type"]) for item in plan["added"]}
 
         if not apply:
             return {
@@ -877,8 +944,9 @@ def octane_sync(
                 "added": plan["added"],
                 "removed": plan["removed"],
                 "skipped": plan["skipped"],
-                "fresh_ocs": fresh_path,
+                "fresh_ocs": None,  # a preview's export is not kept
                 "base_ocs": base_ocs,
+                "paused_max": bool(fresh.get("paused_max")),
             }
 
         # Before calling importFromFile for any added nodes, scan fresh_path for missing assets!
@@ -923,9 +991,17 @@ def octane_sync(
     all_skipped = list(plan["skipped"]) + list(apply_res.get("skipped") or [])
     conflicts = plan["conflicts"]
 
-    # Update base.ocs for synced nodes while preserving conflicted nodes' old base
-    conflict_nodes = {(c["node"], c["type"]) for c in conflicts}
-    sync_mod.update_base_ocs(base_ocs, fresh_path, conflict_nodes)
+    # Advance base.ocs only for what arrived in Octane: a node with a conflict or a skipped or
+    # failed change keeps its old base, a removal Octane still holds stays in it, and an add that
+    # was not imported stays out, so the next sync plans each of them again.
+    def node_of(item: dict[str, Any]) -> tuple[str, str]:
+        return (str(item.get("node") or ""), str(item.get("type") or ""))
+
+    planned_removed = {node_of(item) for item in plan["removed"]}
+    unadded = planned_added - {node_of(item) for item in added_done}
+    kept_removed = planned_removed - ({node_of(item) for item in removed_done} if remove else set())
+    held_nodes = ({node_of(c) for c in conflicts} | {node_of(s) for s in all_skipped}) - planned_added - planned_removed
+    sync_mod.update_base_ocs(base_ocs, fresh_path, held_nodes, kept_removed=kept_removed, unadded=unadded)
 
     overall_status = "partial" if (conflicts or all_skipped) else "ok"
     out: dict[str, Any] = {
