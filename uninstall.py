@@ -238,7 +238,7 @@ def removal_paths(home: Path) -> list[Path]:
                                                "scripts/startup/mcp_autostart.ms"))
     profiles = local / "Autodesk/3dsMax"
     for pattern in ("*/*/scripts/startup/mcp_autostart.ms", "*/*/scripts/mcp/mcp_server.ms",
-                    "*/*/usermacros/MCP-MCP_*.mcr"):
+                    "*/*/usermacros/MCP-MCP_*.mcr", "*/*/usermacros/CloneTools-MCP_*.mcr"):
         paths.extend(profiles.glob(pattern))
     return list(dict.fromkeys(paths))
 

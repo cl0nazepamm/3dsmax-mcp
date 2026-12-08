@@ -1,6 +1,10 @@
 """CLONE.SOFTWARE About dialog for 3dsmax-mcp."""
 from pathlib import Path
+import json
 import re
+import threading
+import urllib.error
+import urllib.request
 import webbrowser
 
 try:
@@ -20,43 +24,62 @@ import qtmax
 
 _about_dialog = None
 
-CLONE_LOGO_SVG = b"""<?xml version="1.0" encoding="UTF-8"?>
-<svg viewBox="0 0 9946 2113" xmlns="http://www.w3.org/2000/svg">
-  <defs>
-    <linearGradient id="brand-logo-grad" x1="0" y1="0" x2="1" y2="0" gradientUnits="userSpaceOnUse" gradientTransform="matrix(9.6,-360.24,46.621501,1.242412,1226.64,1765.44)">
-      <stop offset="0" stop-color="#ffffff" stop-opacity="0"/>
-      <stop offset="1" stop-color="#ffffff" stop-opacity="1"/>
-    </linearGradient>
-  </defs>
-  <g transform="matrix(4.166667,0,0,4.166667,-84.577216,-5204.166158)">
-    <path fill="url(#brand-logo-grad)" d="M20.299,1748.64C79.64,1622.115 295.161,1485.846 809.128,1448.7L813.215,1452.105L606.513,1496.987C606.513,1496.987 931.924,1452.991 1303.375,1452.991C1491.91,1452.991 2000.782,1462.798 2337.907,1633.2C2276.393,1602.106 2064.347,1545.756 1873.288,1515.512C1729.194,1492.703 1597.58,1490.994 1548.421,1490.994C962.667,1490.994 509.522,1591.744 404.995,1748.64L20.299,1748.64Z"/>
-    <g fill="#ffffff" transform="translate(-28.56,312.96)">
-      <path d="M552.138,1443.134C692.767,1443.134 792.523,1360.696 792.523,1242.236L663.671,1242.236C656.051,1299.734 620.72,1333.679 552.138,1333.679C470.394,1333.679 429.521,1283.108 429.521,1189.587C429.521,1096.065 470.394,1045.495 552.138,1045.495C622.106,1045.495 656.051,1082.21 663.671,1132.781L792.523,1132.781C792.523,1016.399 689.996,936.04 552.138,936.04C392.805,936.04 295.128,1039.26 295.128,1189.587C295.128,1339.914 392.805,1443.134 552.138,1443.134Z"/>
-      <path d="M1140.284,1436.206L1140.284,1326.751L919.989,1326.751L919.989,942.967L785.595,942.967L785.595,1436.206L1140.284,1436.206Z"/>
-      <path d="M1341.874,1443.134C1501.207,1443.134 1598.885,1339.914 1598.885,1189.587C1598.885,1039.26 1501.207,936.04 1341.874,936.04C1182.542,936.04 1084.864,1039.26 1084.864,1189.587C1084.864,1339.914 1182.542,1443.134 1341.874,1443.134ZM1341.874,1333.679C1260.13,1333.679 1219.257,1283.108 1219.257,1189.587C1219.257,1096.065 1260.13,1045.495 1341.874,1045.495C1423.619,1045.495 1464.491,1096.065 1464.491,1189.587C1464.491,1283.108 1423.619,1333.679 1341.874,1333.679Z"/>
-      <path d="M2038.089,1436.206L2038.089,942.967L1910.623,942.967L1910.623,1242.236L1733.279,942.967L1591.957,942.967L1591.957,1436.206L1719.424,1436.206L1719.424,1136.938L1896.768,1436.206L2038.089,1436.206Z"/>
-      <path d="M2435.728,1436.206L2435.728,1326.751L2186.338,1326.751L2186.338,1236.001L2413.56,1236.001L2413.56,1133.474L2186.338,1133.474L2186.338,1052.422L2435.728,1052.422L2435.728,942.967L2051.944,942.967L2051.944,1436.206L2435.728,1436.206Z"/>
-    </g>
-  </g>
-</svg>
-"""
+# Logos ship beside this script (Contents/scripts in the bundle, maxmcp/assets in a checkout).
+_HERE = Path(__file__).resolve().parent
+PRODUCT_LOGO = _HERE / "3dsmax_mcp_logo.png"
+CLONE_LOGO = _HERE / "clone_logo.svg"
 
 
 class LogoWidget(QtWidgets.QWidget):
-    def __init__(self, scale=1.0, parent=None):
+    """A logo file (SVG or image) drawn at a fixed width, or its name in text when the file is missing."""
+
+    def __init__(self, path, width, fallback, fallback_aspect, parent=None):
         super().__init__(parent)
-        self._renderer = QSvgRenderer(QtCore.QByteArray(CLONE_LOGO_SVG), self) if QSvgRenderer else None
-        self.setFixedSize(int(round(210 * scale)), int(round(45 * scale)))
+        self._fallback = fallback
+        self._renderer = None
+        self._pixmap = None
+        self._scaled = None
+        aspect = fallback_aspect
+        if path.is_file():
+            if path.suffix.lower() == ".svg":
+                renderer = QSvgRenderer(str(path), self) if QSvgRenderer else None
+                if renderer is not None and renderer.isValid():
+                    self._renderer = renderer
+                    box = renderer.viewBoxF()
+                    if box.width() > 0 and box.height() > 0:
+                        aspect = box.width() / box.height()
+            else:
+                pixmap = QtGui.QPixmap(str(path))
+                if not pixmap.isNull():
+                    self._pixmap = pixmap
+                    aspect = pixmap.width() / float(pixmap.height())
+        self.setFixedSize(int(round(width)), int(round(width / aspect)))
 
     def paintEvent(self, _event):
         p = QtGui.QPainter(self)
         p.setRenderHint(QtGui.QPainter.Antialiasing, True)
-        if self._renderer and self._renderer.isValid():
+        p.setRenderHint(QtGui.QPainter.SmoothPixmapTransform, True)
+        if self._renderer is not None:
             self._renderer.render(p, QtCore.QRectF(0, 0, self.width(), self.height()))
+        elif self._pixmap is not None:
+            # Downscale once with Qt's smooth filter; a large logo drawn straight into a small box aliases.
+            dpr = self.devicePixelRatioF()
+            size = QtCore.QSize(int(round(self.width() * dpr)), int(round(self.height() * dpr)))
+            if self._scaled is None or self._scaled.size() != size:
+                self._scaled = self._pixmap.scaled(size, QtCore.Qt.IgnoreAspectRatio, QtCore.Qt.SmoothTransformation)
+                self._scaled.setDevicePixelRatio(dpr)
+            p.drawPixmap(0, 0, self._scaled)
         else:
             p.setPen(QtGui.QColor("#ffffff"))
-            p.setFont(QtGui.QFont("Segoe UI", 22, QtGui.QFont.Black))
-            p.drawText(self.rect(), QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter, "CLONE")
+            font = QtGui.QFont("Segoe UI")
+            font.setWeight(QtGui.QFont.Black)
+            px = max(8, int(self.height() * 0.6))
+            font.setPixelSize(px)
+            wide = QtGui.QFontMetrics(font).horizontalAdvance(self._fallback)
+            if wide > self.width():
+                font.setPixelSize(max(8, int(px * self.width() / float(wide))))
+            p.setFont(font)
+            p.drawText(self.rect(), QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter, self._fallback)
         p.end()
 
 
@@ -65,8 +88,7 @@ _FALLBACK_VERSION = "2.0.1"
 
 def _read_version():
     """Read the installed package version from PackageContents.xml or pyproject.toml."""
-    here = Path(__file__).resolve().parent
-    pkg_xml = here.parent.parent / "PackageContents.xml"
+    pkg_xml = _HERE.parent.parent / "PackageContents.xml"
     if pkg_xml.is_file():
         try:
             m = re.search(r'AppVersion="([^"]+)"', pkg_xml.read_text(encoding="utf-8"))
@@ -74,7 +96,7 @@ def _read_version():
                 return m.group(1)
         except OSError:
             pass
-    pyproject = here.parent.parent / "pyproject.toml"
+    pyproject = _HERE.parent.parent / "pyproject.toml"
     if pyproject.is_file():
         try:
             m = re.search(r'^version\s*=\s*"([^"]+)"', pyproject.read_text(encoding="utf-8"), re.MULTILINE)
@@ -83,6 +105,85 @@ def _read_version():
         except OSError:
             pass
     return _FALLBACK_VERSION
+
+
+RELEASES_API = "https://api.github.com/repos/cl0nazepamm/3dsmax-mcp/releases/latest"
+RELEASES_PAGE = "https://github.com/cl0nazepamm/3dsmax-mcp/releases/latest"
+
+
+def _version_key(text):
+    """(2, 0, 1) for '2.0.1' or 'v2.0.1', trailing zeros dropped so 2.0 == 2.0.0; None without a number."""
+    m = re.match(r"\s*v?(\d+(?:\.\d+)*)", text or "")
+    if not m:
+        return None
+    parts = [int(p) for p in m.group(1).split(".")]
+    while len(parts) > 1 and parts[-1] == 0:
+        parts.pop()
+    return tuple(parts)
+
+
+def _check_latest(current):
+    """Compare the installed version with GitHub's latest published release (pre-releases excluded)."""
+    req = urllib.request.Request(RELEASES_API, headers={
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "3dsmax-mcp/" + current,
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code in (403, 429):
+            return {"state": "error", "message": "GitHub's rate limit was reached. Try again later."}
+        if exc.code == 404:
+            return {"state": "error", "message": "No published release was found."}
+        return {"state": "error", "message": "GitHub answered HTTP %d." % exc.code}
+    except (urllib.error.URLError, OSError) as exc:
+        reason = getattr(exc, "reason", exc)
+        return {"state": "error", "message": "Could not reach GitHub (%s)." % reason}
+    except ValueError:
+        return {"state": "error", "message": "GitHub sent an unreadable answer."}
+
+    tag = str(data.get("tag_name") or "")
+    latest, installed = _version_key(tag), _version_key(current)
+    if latest is None or installed is None:
+        return {"state": "error", "message": "Could not compare %r with the installed v%s." % (tag, current)}
+    version = tag.strip().lstrip("vV")
+    if latest > installed:
+        state = "available"
+    elif latest < installed:
+        state = "ahead"
+    else:
+        state = "current"
+    return {"state": state, "latest": version, "url": data.get("html_url") or RELEASES_PAGE}
+
+
+class _UpdateRelay(QtCore.QObject):
+    """Carries the background check's result to the dialog on Max's main thread."""
+
+    finished = QtCore.Signal(object)
+
+    def __init__(self, callback, parent=None):
+        super().__init__(parent)
+        self._callback = callback
+        self.finished.connect(self._deliver)
+
+    @QtCore.Slot(object)
+    def _deliver(self, result):
+        self._callback(result)
+
+
+def _start_update_check(relay, current):
+    def run():
+        try:
+            result = _check_latest(current)
+        except Exception as exc:  # never leave the dialog stuck on "checking"
+            result = {"state": "error", "message": "Update check failed: %s" % exc}
+        try:
+            relay.finished.emit(result)
+        except RuntimeError:
+            pass  # the dialog was destroyed while checking
+
+    threading.Thread(target=run, name="3dsmax-mcp update check", daemon=True).start()
 
 
 def show_about():
@@ -107,6 +208,8 @@ def show_about():
         QLabel {{ background: transparent; color: #cccccc; font-family: "Consolas", "Segoe UI", monospace; font-size: {s(12)}px; }}
         QLabel#sub {{ color: #ffffff; font-size: {s(12)}px; letter-spacing: {s(2)}px; font-weight: bold; }}
         QLabel#copy {{ color: #7a7a7a; font-size: {s(10)}px; letter-spacing: 1px; }}
+        QLabel#status {{ color: #9a9a9a; font-size: {s(11)}px; }}
+        QLabel#status[highlight="true"] {{ color: #ffffff; font-weight: bold; }}
         QFrame#rule {{ background-color: #242424; max-height: 1px; }}
         QPushButton {{ background-color: #141414; color: #ffffff; border: 1px solid #343434; padding: {s(8)}px {s(18)}px; font-family: "Consolas", monospace; font-size: {s(11)}px; letter-spacing: 1px; }}
         QPushButton:hover {{ background-color: #ffffff; color: #080808; border-color: #ffffff; }}
@@ -116,37 +219,98 @@ def show_about():
     lay.setContentsMargins(s(24), s(22), s(24), s(18))
     lay.setSpacing(s(10))
 
-    lay.addWidget(LogoWidget(sc, dlg), 0, QtCore.Qt.AlignLeft)
+    lay.addWidget(LogoWidget(PRODUCT_LOGO, s(280), "3DSMAX-MCP", 4.1, dlg), 0, QtCore.Qt.AlignLeft)
+    lay.addSpacing(s(4))
 
-    sub = QtWidgets.QLabel(f"3DSMAX-MCP  v{_read_version()}")
+    version = _read_version()
+    sub = QtWidgets.QLabel(f"VERSION {version}")
     sub.setObjectName("sub")
     lay.addWidget(sub)
 
     desc = QtWidgets.QLabel("Unofficial 3ds Max MCP server.")
     lay.addWidget(desc)
 
-    rule = QtWidgets.QFrame()
-    rule.setObjectName("rule")
-    rule.setFrameShape(QtWidgets.QFrame.HLine)
-    lay.addWidget(rule)
-
-    copy = QtWidgets.QLabel("CLONE.SOFTWARE \u00a9 2026")
-    copy.setObjectName("copy")
-    lay.addWidget(copy)
+    status = QtWidgets.QLabel()
+    status.setObjectName("status")
+    status.setWordWrap(True)
+    status.setVisible(False)
+    lay.addWidget(status)
 
     row = QtWidgets.QHBoxLayout()
     row.setSpacing(s(8))
-    btn_site = QtWidgets.QPushButton("CLONE.LLC")
-    btn_site.setCursor(QtCore.Qt.PointingHandCursor)
-    btn_site.clicked.connect(lambda: webbrowser.open("https://clone.llc"))
+    btn_update = QtWidgets.QPushButton("CHECK UPDATES")
+    btn_update.setObjectName("update")
+    btn_update.setCursor(QtCore.Qt.PointingHandCursor)
     btn_close = QtWidgets.QPushButton("CLOSE")
     btn_close.setCursor(QtCore.Qt.PointingHandCursor)
     btn_close.setDefault(True)
     btn_close.clicked.connect(dlg.accept)
-    row.addWidget(btn_site)
     row.addStretch(1)
+    row.addWidget(btn_update)
     row.addWidget(btn_close)
     lay.addLayout(row)
+
+    rule = QtWidgets.QFrame()
+    rule.setObjectName("rule")
+    rule.setFrameShape(QtWidgets.QFrame.HLine)
+    lay.addSpacing(s(4))
+    lay.addWidget(rule)
+
+    footer = QtWidgets.QHBoxLayout()
+    footer.setSpacing(s(8))
+    brand = QtWidgets.QVBoxLayout()
+    brand.setSpacing(s(6))
+    brand.addWidget(LogoWidget(CLONE_LOGO, s(110), "CLONE", 4.7, dlg), 0, QtCore.Qt.AlignLeft)
+    copy = QtWidgets.QLabel("CLONE.SOFTWARE \u00a9 2026")
+    copy.setObjectName("copy")
+    brand.addWidget(copy)
+    footer.addLayout(brand)
+    footer.addStretch(1)
+    btn_site = QtWidgets.QPushButton("CLONE.LLC")
+    btn_site.setCursor(QtCore.Qt.PointingHandCursor)
+    btn_site.clicked.connect(lambda: webbrowser.open("https://clone.llc"))
+    footer.addWidget(btn_site, 0, QtCore.Qt.AlignBottom)
+    lay.addLayout(footer)
+
+    update_url = {"url": None}
+
+    def set_status(text, highlight=False):
+        status.setText(text)
+        status.setProperty("highlight", highlight)
+        status.style().unpolish(status)
+        status.style().polish(status)
+        status.setVisible(True)
+        dlg.adjustSize()
+
+    def on_result(result):
+        state = result.get("state")
+        btn_update.setEnabled(True)
+        if state == "available":
+            update_url["url"] = result["url"]
+            set_status(f"A new update is available: v{result['latest']} (installed v{version}).", True)
+            btn_update.setText(f"GET v{result['latest']}")
+        elif state == "current":
+            set_status(f"3dsmax-mcp is up to date (v{version}).")
+            btn_update.setText("CHECK UPDATES")
+        elif state == "ahead":
+            set_status(f"v{version} is newer than the latest release (v{result['latest']}).")
+            btn_update.setText("CHECK UPDATES")
+        else:
+            set_status(result.get("message") or "Could not check for updates.")
+            btn_update.setText("RETRY")
+
+    relay = _UpdateRelay(on_result, dlg)
+
+    def on_update_clicked():
+        if update_url["url"]:
+            webbrowser.open(update_url["url"])
+            return
+        btn_update.setEnabled(False)
+        btn_update.setText("CHECKING...")
+        set_status("Checking GitHub for a newer release...")
+        _start_update_check(relay, version)
+
+    btn_update.clicked.connect(on_update_clicked)
 
     _about_dialog = dlg
     dlg.show()

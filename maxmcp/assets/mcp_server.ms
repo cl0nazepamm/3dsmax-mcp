@@ -458,7 +458,10 @@ format "MCP: helpers loaded (native bridge = %, tcp idle poll = % ms)\n" \
 
 global MCP_ScriptsDir = getFilenamePath (getSourceFileName())
 
-macroScript MCP_About category:"MCP" tooltip:"About 3dsmax-mcp" buttonText:"About 3dsmax-mcp"
+macroScript MCP_About
+	category:"CloneTools"
+	buttonText:"About 3dsmax-mcp"
+	toolTip:"About 3dsmax-mcp (clone.software)"
 (
 	on execute do
 	(
