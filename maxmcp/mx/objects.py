@@ -5,7 +5,9 @@ from __future__ import annotations
 from typing import Any, Sequence
 
 from ._node import Node, to_node
-from ._runtime import call, node_handle, node_name
+from ._runtime import MaxToolError, call, node_handle, node_name
+
+_MISSING = object()
 
 __all__ = [
     "box",
@@ -104,9 +106,17 @@ def plane(
     return create("Plane", name=name, width=width, length=length, pos=pos, pos_mode=pos_mode)
 
 
-def get(name: Node | str) -> Node:
-    """An existing node by name, verified with inspect_object (raises MaxToolError if missing)."""
-    return to_node(call("inspect_object", name=node_name(name)))
+def get(name: Node | str, default: Any = _MISSING) -> Any:
+    """An existing node by name, verified with inspect_object.
+
+    Raises MaxToolError(NOT_FOUND) if missing, unless `default` is given (e.g. mx.get("Lamp", None)).
+    """
+    try:
+        return to_node(call("inspect_object", name=node_name(name)))
+    except MaxToolError as exc:
+        if default is not _MISSING and exc.code == "NOT_FOUND":
+            return default
+        raise
 
 
 def find(
@@ -193,6 +203,25 @@ def select(
     )
 
 
+class _Described(dict):
+    """A parameters result. Its list is under "params"; "parameters" finds it too, since a
+    .get("parameters", []) that quietly came back empty reads as a class with no parameters."""
+
+    def __missing__(self, key: str) -> Any:
+        if key == "parameters" and "params" in self:
+            return self["params"]
+        raise KeyError(key)
+
+    def get(self, key: str, default: Any = None) -> Any:
+        if key == "parameters" and "params" in self:
+            return self["params"]
+        return super().get(key, default)
+
+
+def _described(result: Any) -> Any:
+    return _Described(result) if isinstance(result, dict) and "params" in result else result
+
+
 def params(
     target: Node | str | None = None,
     path: str = "object",
@@ -207,8 +236,9 @@ def params(
 ) -> Any:
     """Describe, read or set the parameters of anything a node carries, or of a class (parameters).
 
-    mx.params(node, "modifiers[Bend]")                    -> every parameter: type, value, default,
-                                                            range, named choices, label
+    mx.params(node, "modifiers[Bend]")                    -> {"params": [{"name", "type", "value",
+                                                            "default", "range", "choices", "label"},
+                                                            ...], "total": n}
     mx.params(node, "modifiers[Bend]", {"BendAngle": 30, "BendAxis": "x"})  -> readback in ["values"]
     mx.params(node, "material", base_color_map={"class": "Noise", "params": {"size": 4}})
     mx.params(node, "material.base_color_map", names=["size"])               -> {"values": {...}}
@@ -224,7 +254,8 @@ def params(
     if class_name is not None:
         if merged or names:
             raise ValueError("class_name describes a class; set or get on a node and path")
-        return call("parameters", action="describe", class_name=class_name, kind=kind, query=query, offset=offset)
+        return _described(call("parameters", action="describe", class_name=class_name, kind=kind, query=query,
+                               offset=offset))
     if target is None:
         raise ValueError("pass a node (or name), or class_name=... to describe a class")
     handle = node_handle(target)
@@ -233,4 +264,4 @@ def params(
         return call("parameters", action="set", path=path, values=merged, **selector)
     if names:
         return call("parameters", action="get", path=path, names=list(names), **selector)
-    return call("parameters", action="describe", path=path, query=query, offset=offset, **selector)
+    return _described(call("parameters", action="describe", path=path, query=query, offset=offset, **selector))

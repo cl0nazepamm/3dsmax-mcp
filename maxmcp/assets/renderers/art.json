@@ -8,7 +8,7 @@
   "notes": [
     "ART stops at a noise target in decibels (higher is cleaner), a time limit, or an iteration count, whichever is enabled and reached first.",
     "sun is a Sun Positioner in manual mode with a Physical Sun & Sky environment bound to it, placed by elevation and azimuth. It replaces the scene environment, so an existing one needs replace=True.",
-    "The sun is physically bright: without an exposure control (Rendering > Exposure Control > Physical Camera Exposure Control) the frame renders white. Add one, or lower the sun's intensity."
+    "camera is 3ds Max Physical Camera; setting ev (or creating a camera with lights/sun) activates Physical_Camera_Exposure_Control automatically so physical lights and sun expose cleanly."
   ],
   "recipes": {
     "sun": {

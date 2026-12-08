@@ -23,6 +23,7 @@ from pathlib import Path
 
 from maxmcp.opencode_config import resolve_opencode_config, update_opencode
 from maxmcp.user_config import TOOL_PROFILES, with_ini_value
+from maxmcp.user_macros import prune_retired_user_macros
 
 ROOT = Path(__file__).resolve().parent
 # Installed from a wheel this file is `maxmcp/installer.py`, so ROOT is the package
@@ -47,6 +48,9 @@ APPLICATION_PACKAGE_DST = (
 )
 
 MS_SERVER = ASSETS / "mcp_server.ms"
+MS_ABOUT = ASSETS / "mcp_about.py"
+# The About dialog loads its logos from beside itself.
+ABOUT_LOGOS = (ASSETS / "3dsmax_mcp_logo.png", ASSETS / "clone_logo.svg")
 CONFIG_SRC = ASSETS / "mcp_config.ini"
 CONFIG_DIR = Path(os.environ.get("LOCALAPPDATA", "")) / "3dsmax-mcp"
 CONFIG_DST = CONFIG_DIR / "mcp_config.ini"
@@ -209,6 +213,11 @@ def stage_bundle(dest: Path, allow_hot_shell: bool = False) -> tuple[list[int], 
 
     if MS_SERVER.exists():
         shutil.copy2(MS_SERVER, scripts_dir / "mcp_server.ms")
+    if MS_ABOUT.exists():
+        shutil.copy2(MS_ABOUT, scripts_dir / "mcp_about.py")
+        for logo in ABOUT_LOGOS:
+            if logo.exists():
+                shutil.copy2(logo, scripts_dir / logo.name)
 
     (dest / "PackageContents.xml").write_text(
         package_contents_xml(pkg_version()), encoding="utf-8"
@@ -291,7 +300,14 @@ def deploy_application_package(allow_hot_shell: bool = False) -> bool:
     for year in missing:
         print(f"  SKIP: Contents/bin/mcp_bridge_{year}.gup (not built)")
     print("  OK: Contents/scripts/mcp_server.ms")
+    if MS_ABOUT.exists():
+        print("  OK: Contents/scripts/mcp_about.py")
+        for logo in ABOUT_LOGOS:
+            if logo.exists():
+                print(f"  OK: Contents/scripts/{logo.name}")
     print(f"  OK: {APPLICATION_PACKAGE_DST}")
+    for macro in prune_retired_user_macros():
+        print(f"  PRUNED: {macro}")
     return True
 
 

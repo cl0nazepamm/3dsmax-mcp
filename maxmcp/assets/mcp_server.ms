@@ -445,12 +445,8 @@ struct MCPServerStruct
 	)
 )
 
--- Define helpers; do NOT auto-start.
---
--- The TCP fallback uses a sparse WinForms timer on Max's main thread. It is
--- opt-in only via `MCP Start (TCP)` (Customize UI -> MCP).
--- `MCP Stop (TCP)` shuts it back down. Keep native bridge as the default
--- path for normal interactive use.
+-- Define helpers; do NOT auto-start the legacy TCP fallback.
+-- The native named-pipe bridge (mcp_bridge_*.gup) auto-starts with 3ds Max.
 if MCP_Server != undefined and MCP_Server.isRunning then
 (
 	MCP_Server.stop()
@@ -460,64 +456,26 @@ MCP_Server.loadConfig()
 format "MCP: helpers loaded (native bridge = %, tcp idle poll = % ms)\n" \
 	(MCP_Server.nativeBridgeAvailable()) MCP_Server.idlePollIntervalMs
 
-macroScript MCP_Claim_This_Max category:"MCP" tooltip:"Make this Max the active MCP target" buttonText:"MCP Claim This Max"
+global MCP_ScriptsDir = getFilenamePath (getSourceFileName())
+
+macroScript MCP_About
+	category:"CloneTools"
+	buttonText:"About 3dsmax-mcp"
+	toolTip:"About 3dsmax-mcp (clone.software)"
 (
 	on execute do
 	(
-		try
+		local aboutPy = ""
+		if MCP_ScriptsDir != undefined and MCP_ScriptsDir != "" do
+			aboutPy = MCP_ScriptsDir + "mcp_about.py"
+		if aboutPy == "" or not (doesFileExist aboutPy) do
 		(
-			local env = dotNetClass "System.Environment"
-			local specialFolder = dotNetClass "System.Environment+SpecialFolder"
-			local directory = dotNetClass "System.IO.Directory"
-			local file = dotNetClass "System.IO.File"
-			local process = dotNetClass "System.Diagnostics.Process"
-			local localAppData = env.GetFolderPath specialFolder.LocalApplicationData
-			local configDir = localAppData + "\\3dsmax-mcp"
-			local instancesDir = configDir + "\\instances"
-			directory.CreateDirectory configDir
-			directory.CreateDirectory instancesDir
-
-			local pid = (process.GetCurrentProcess()).Id
-			local instanceId = "pid-" + (pid as string)
-			local pipe = "\\\\.\\pipe\\3dsmax-mcp-" + instanceId
-			local pipeJson = substituteString pipe "\\" "\\\\"
-			local json = "{\n  \"instance_id\": \"" + instanceId + "\",\n  \"pid\": " + (pid as string) + ",\n  \"pipe\": \"" + pipeJson + "\"\n}\n"
-
-			file.WriteAllText (instancesDir + "\\" + instanceId + ".json") json
-			file.WriteAllText (configDir + "\\active_instance.json") json
-			format "MCP: this 3ds Max instance is now the active MCP target (%)\n" instanceId
+			local progData = (dotNetClass "System.Environment").GetFolderPath (dotNetClass "System.Environment+SpecialFolder").CommonApplicationData
+			aboutPy = progData + "\\Autodesk\\ApplicationPlugins\\3dsmax-mcp\\Contents\\scripts\\mcp_about.py"
 		)
-		catch
-		(
-			format "MCP: failed to claim this Max: %\n" (getCurrentException())
-		)
-	)
-)
-
-macroScript MCP_Start category:"MCP" tooltip:"Start MCP TCP fallback (port 8765)" buttonText:"MCP Start (TCP)"
-(
-	on execute do
-	(
-		if MCP_Server == undefined then
-		(
-			format "MCP: helpers not loaded; restart Max or fileIn mcp_server.ms\n"
-		)
-		else if MCP_Server.nativeBridgeAvailable() then
-		(
-			format "MCP: native bridge already serving \\\\.\\pipe\\3dsmax-mcp; TCP fallback not needed\n"
-		)
+		if doesFileExist aboutPy then
+			python.executeFile aboutPy
 		else
-		(
-			MCP_Server.start()
-		)
-	)
-)
-
-macroScript MCP_Stop category:"MCP" tooltip:"Stop MCP TCP fallback" buttonText:"MCP Stop (TCP)"
-(
-	on execute do
-	(
-		if MCP_Server != undefined and MCP_Server.isRunning then MCP_Server.stop()
-		else format "MCP: TCP fallback not running\n"
+			messageBox "3dsmax-mcp\nUnofficial 3ds Max MCP server.\n\nCLONE.SOFTWARE (c) 2026\nhttps://clone.llc" title:"About 3dsmax-mcp"
 	)
 )

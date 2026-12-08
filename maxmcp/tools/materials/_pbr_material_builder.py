@@ -115,7 +115,9 @@ _PBR_SLOT_CANDIDATES: dict[str, dict[str, list[str]]] = {
     "vray": {
         "diffuse":      ["texmap_diffuse", "diffuse_texmap", "diffuseMap"],
         "ao":           ["texmap_diffuse", "diffuse_texmap", "diffuseMap"],
-        "roughness":    ["texmap_roughness", "roughness_texmap", "texmap_reflectionRoughness", "reflectionRoughness_texmap", "reflection_roughness_texmap"],
+        # On VRayMtl with brdf_useRoughness=true, specular roughness uses texmap_reflectionGlossiness
+        # (texmap_roughness is Diffuse Oren-Nayar roughness, not reflection roughness).
+        "roughness":    ["texmap_reflectionGlossiness", "reflectionGlossiness_texmap", "reflection_glossiness_texmap"],
         "glossiness":   ["texmap_reflectionGlossiness", "reflectionGlossiness_texmap", "reflection_glossiness_texmap"],
         "metallic":     ["texmap_metalness", "metalness_texmap", "texmap_metallic", "metallic_texmap"],
         "normal":       ["texmap_bump", "bump_texmap", "bumpMap"],

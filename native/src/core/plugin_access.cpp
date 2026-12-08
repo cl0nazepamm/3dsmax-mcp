@@ -405,7 +405,13 @@ INode* CreatePhotometricNode(ClassDesc* cd) {
     if(!constructor) Fail("CREATE_FAILED","Photometric light maker is unavailable.");
     vl.created=constructor->apply(nullptr,0);
     if(!vl.created) Fail("CREATE_FAILED","Photometric light maker returned no node.");
-    return vl.created->to_node();
+    auto* node=vl.created->to_node();
+    // A flat emitter is a Lambertian surface. Max makes it Uniform Spherical, which sends the
+    // same candelas into every direction of both hemispheres: four times the flux asked for
+    // (measured in ART: 906 lx where 231 lx was due).
+    if(node&&(classID==LS_AREA_LIGHT_ID||classID==LS_DISC_LIGHT_ID))
+        if(auto* light=dynamic_cast<LightscapeLight*>(node->GetObjectRef())) light->SetDistribution(LightscapeLight::DIFFUSE_DIST);
+    return node;
 }
 // Pin (a ReferenceMaker holding one reference) and the environment undo
 // record live in the shell (undo_records.cpp): Max keeps them as dependents
@@ -426,7 +432,12 @@ void ValidateElement(const ParamDef& pd,const json& value) {
     } else if(RefType(type)) { if(!value.is_null()&&!value.is_object()) Fail("BAD_VALUE","Expected an owner_ref or created reference."); }
     else Fail("UNSUPPORTED_TYPE","No typed setter for "+TypeName(pd.type));
     if(pd.flags&P_HAS_RANGE) {
-        if(FloatType(type) && (value.get<double>()<pd.range_low.f || value.get<double>()>pd.range_high.f)) Fail("OUT_OF_RANGE","Value lies outside the declared parameter range.");
+        if(FloatType(type)) {
+            // An angle is written in radians and its range declared in degrees (CoronaCam fov: 1..179).
+            // Compared as the float the block stores, so a bound itself is inside the range.
+            const float v=(float)(type==TYPE_ANGLE?value.get<double>()*(180.0/3.14159265358979323846):value.get<double>());
+            if(v<pd.range_low.f || v>pd.range_high.f) Fail("OUT_OF_RANGE","Value lies outside the declared parameter range.");
+        }
         if(IntType(type) && (value.get<int64_t>()<pd.range_low.i || value.get<int64_t>()>pd.range_high.i)) Fail("OUT_OF_RANGE","Value lies outside the declared parameter range.");
     }
 }
@@ -653,8 +664,9 @@ json Apply(const json& p) {
     if(GetCOREInterface8()->IsRenderActive()) Fail("RENDER_BUSY","A production render is active; no changes were made.");
     if(p.contains("expected_context")&&!p["expected_context"].is_null()&&p["expected_context"]!=Context()["context_token"]) Fail("STALE_CONTEXT","Renderer, units or environment binding changed.");
     const auto creates=p.value("creates",json::array()),edits=p.value("edits",json::array()),transforms=p.value("transforms",json::array());
-    if(!creates.is_array()||!edits.is_array()||!transforms.is_array()||creates.size()>128||edits.size()>512||transforms.size()>128||
-        creates.empty()&&edits.empty()&&transforms.empty()&&!p.contains("environment")) Fail("BAD_PLAN","Expected a bounded, nonempty edit plan.");
+    const auto assigns=p.value("assign",json::array());
+    if(!creates.is_array()||!edits.is_array()||!transforms.is_array()||!assigns.is_array()||creates.size()>128||edits.size()>512||transforms.size()>128||assigns.size()>512||
+        creates.empty()&&edits.empty()&&transforms.empty()&&assigns.empty()&&!p.contains("environment")) Fail("BAD_PLAN","Expected a bounded, nonempty edit plan.");
     // Nodes that already exist and get a new world matrix in the same hold.
     struct Moved { INode* node; Matrix3 before; json placement; };
     std::vector<Moved> moved;
@@ -682,6 +694,20 @@ json Apply(const json& p) {
         const auto name=item.value("name",""); if(NodeClass(sid)&&!name.empty()&&(!names.insert(name).second||!CollectNodesByName(name).empty())) Fail("NAME_COLLISION","Node name already exists: "+name);
         if(item.contains("matrix")||item.contains("position")) { if(!NodeClass(sid)) Fail("BAD_PLAN","Only lights and cameras are placed."); CheckPlacement(item); }
         classes[id]=cd;
+    }
+    // Nodes that are given a material (one made in this plan, or an inspected one) in the same hold.
+    struct Worn { INode* node; Mtl* before; json material; };
+    std::vector<Worn> worn;
+    for(const auto& item:assigns) {
+        if(!item.is_object()||!item.contains("node")||!item.contains("material")) Fail("BAD_PLAN","An assignment needs a node and a material.");
+        auto* node=NodeRefs::Resolve(item["node"]);
+        for(const auto& other:worn) if(other.node==node) Fail("BAD_PLAN","A node can be given a material only once per batch.");
+        const auto& ref=item["material"];
+        if(ref.is_object()&&ref.contains("created")) {
+            auto it=classes.find(ref["created"].get<std::string>());
+            if(it==classes.end()||it->second->SuperClassID()!=MATERIAL_CLASS_ID) Fail("BAD_PLAN","An assignment needs a material created in this plan.");
+        } else if(ResolveOwner(ref)->SuperClassID()!=MATERIAL_CLASS_ID) Fail("BAD_REFERENCE","Expected a material.");
+        worn.push_back({node,node->GetMtl(),ref});
     }
     Created created; std::map<std::string,INode*> nodes; std::vector<AnimHandle> nodeHandles;
     struct Planned { Animatable* existing; json edit; json before; };
@@ -730,11 +756,19 @@ json Apply(const json& p) {
                 // {"created": "<id>:node"} is the scene node, for a parameter that takes one (a sky's sun object).
                 created[id+":node"]=node;
                 const auto name=item.value("name",""); if(!name.empty()) { auto w=Utf8ToWide(name); node->SetName(w.c_str()); }
+            } else if(const auto name=item.value("name","");!name.empty()) {
+                // A material or map carries its name too: it is how it is found in the Material Editor.
+                auto w=Utf8ToWide(name); static_cast<MtlBase*>(value)->SetName(w.c_str());
             }
         }
         for(const auto& item:planned) {
             auto* owner=item.existing?item.existing:ResolvePlanOwner(item.edit["owner_ref"],created);
             auto b=ResolveProperty(owner,item.edit["property_ref"]); Set(b,item.edit["value"],t,created);
+        }
+        for(const auto& item:worn) {
+            auto* mtl=static_cast<Mtl*>(static_cast<ReferenceTarget*>(ResolvePlanOwner(item.material,created)));
+            item.node->SetMtl(mtl);
+            if(item.node->GetMtl()!=mtl) Fail("VERIFY_MISMATCH","The material assignment did not apply to '"+WideToUtf8(item.node->GetName())+"'.");
         }
         // Placement comes after the parameters: a mode switch (a light's
         // targeted flag) may reset the node's transform when it is written.
@@ -767,7 +801,7 @@ json Apply(const json& p) {
             if(!Placed(actual,item.placement)) Fail("TRANSFORM_IGNORED","A controller on '"+WideToUtf8(item.node->GetName())+"' drives its transform; the requested placement did not apply.",{{"expected",item.placement},{"actual",actual}});
             placed.push_back({{"node_ref",{{"handle",NodeHandle(item.node)},{"name",WideToUtf8(item.node->GetName())}}},{"matrix",actual}});
         }
-        json result={{"status","applied"},{"resources",resources},{"properties",proofs},{"transforms",placed},{"verification","typed_readback_matched"},{"transaction","one_native_hold"},{"context",Context()}};
+        json result={{"status","applied"},{"resources",resources},{"properties",proofs},{"transforms",placed},{"assigned",worn.size()},{"verification","typed_readback_matched"},{"transaction","one_native_hold"},{"context",Context()}};
         McpHost::DialogWatch::ThrowIfDismissed();
         theHold.Accept(_M("MCP Plugin Edit")); committed=true;
         McpHost::SceneJournal::AppendSynthetic("plugin_patch",{{"created",resources.size()},{"properties",proofs.size()}});
@@ -782,6 +816,7 @@ json Apply(const json& p) {
             if(ip->GetEnvironmentMap()!=previousEnv.GetReference(0)||ip->GetUseEnvironmentMap()!=previousOn) restored=false;
             for(auto handle:nodeHandles) if(Animatable::GetAnimByHandle(handle)) restored=false;
             for(const auto& item:moved) if(!Equal(MatrixJson(item.node->GetNodeTM(t)),MatrixJson(item.before))) restored=false;
+            for(const auto& item:worn) if(item.node->GetMtl()!=item.before) restored=false;
             if(CountNodes(ip->GetRootNode())!=nodesBefore) restored=false;
         } catch(...) { restored=false; }
         if(!restored) {

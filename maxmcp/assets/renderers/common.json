@@ -3,19 +3,58 @@
   "id": "common",
   "label": "Shared by every renderer",
   "renderers": [],
-  "verified": "3ds Max 2027: a Physical camera created and moved through plugin_patch, fov read back in degrees.",
-  "notes": [],
+  "verified": "3ds Max 2027: Physical camera created, moved, exposed in EV100 with Physical_Camera_Exposure_Control and white balance in Kelvin, read back via plugin_patch.",
+  "notes": [
+    "environment={'kind': 'none'} binds a black environment, so nothing but the lights lights the scene and the background renders black. Another environment needs replace=True to give way to it; it gives way to a later one without.",
+    "lights=[{'kind': 'emitter', 'objects': ['Globe_*'], 'intensity': 800, 'unit': 'lm'}] makes existing geometry glow through the renderer's emissive material: nits is its luminance, lm what each object emits. Calling it again replaces the material."
+  ],
   "recipes": {
+    "none": {
+      "objects": {"map": {"class": [329196230, 334932244], "super": "texmap"}},
+      "match": {"solidcolor": [0.0, 0.0, 0.0, 1.0], "mapEnabled": false},
+      "set": {"solidcolor": [0.0, 0.0, 0.0, 1.0], "mapEnabled": false},
+      "environment": "@map"
+    },
+    "emitter": {
+      "objects": {"material": {"class": [1030429932, 3735928833], "super": "material"}},
+      "set": {"base_weight": 0.0, "reflectivity": 0.0, "emission": 1.0, "emit_color": [1.0, 1.0, 1.0, 1.0]},
+      "defaults": {"kelvin": 6500},
+      "fields": {
+        "kelvin": {"param": "emit_kelvin", "min": 3000, "max": 20000},
+        "rgb": {"param": "emit_color", "with": {"emit_kelvin": 6500.0}}
+      },
+      "intensity": {
+        "units": {"nits": {"param": "emit_luminance"}},
+        "default": {"value": 1000, "unit": "nits"}
+      }
+    },
     "camera": {
       "objects": {"camera": {"class": [1181315608, 686293133], "super": "camera"}},
-      "set": {"targeted": false, "specify_fov": true},
+      "set": {"targeted": false, "specify_fov": true, "vignetting_enabled": false},
       "aim": "-z",
       "oriented": true,
       "defaults": {"fov": 50},
       "fields": {
         "fov": {"param": "fov", "min": 1, "max": 179},
+        "f_number": {"param": "f_number", "min": 0.5, "max": 128},
         "vertical_shift": "vertical_shift",
         "horizontal_shift": "horizontal_shift"
+      },
+      "exposure": {
+        "mode": "ev",
+        "param": "exposure_value",
+        "with": {"exposure_gain_type": 1},
+        "ev_offset": 0.0,
+        "min": -20.0,
+        "max": 30.0,
+        "exposure_control": "physical"
+      },
+      "white_balance": {
+        "mode": "kelvin",
+        "param": "white_balance_kelvin",
+        "with": {"white_balance_type": 1},
+        "min": 1500.0,
+        "max": 25000.0
       }
     }
   },

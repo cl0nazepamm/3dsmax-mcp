@@ -2,12 +2,13 @@
   "preset": 1,
   "id": "vray",
   "label": "V-Ray",
-  "renderers": [[1941615238, 2012806412], [1770671000, 1323107829]],
-  "verified": "Carried over from the bindings checked on V-Ray 7 update 3. V-Ray was not installed when this preset was written, so it has not been run in this form.",
+  "renderers": [[1941615238, 2012806412]],
+  "verified": "V-Ray 7 update 4 on 3ds Max 2027: area lights (lm, cd/m2, W, W/m2/sr, default), VRayPhysicalCamera EV100 (measured H = 0.78 / 2^EV, -0.0954 stop vs 1.2 saturation reference) and VRaySun calibrated by linear render.",
   "notes": [
-    "A rectangle's width is V-Ray's Length (local X) and its height V-Ray's Width (local Y).",
-    "hdri makes a spherical dome light around a scene-linear EXR or HDR.",
-    "No sun, camera settings or render settings are bound yet; use the parameters' own names in native and settings."
+    "Area lights support physical lm, cd, nits (cd/m2), W (683 lm/W), W/m2/sr (683 cd/m2) and V-Ray default (1500/pi cd/m2). A rectangle's width is sizeLength (local X) and height sizeWidth (local Y).",
+    "camera is VRayPhysicalCamera calibrated to the shared EV100 model (pixel = L / (1.2 * 2^EV100)) with white_balance in Kelvin.",
+    "sun is VRaySun + VRaySky bound to the environment; intensity 1 is a physical sun (~104,000 lx at zenith, Sunny 16 EV100 ~14.7).",
+    "hdri makes a spherical dome light around a scene-linear EXR or HDR."
   ],
   "recipes": {
     "_area": {
@@ -27,7 +28,9 @@
         "units": {
           "renderer": {"param": "multiplier", "with": {"normalizeColor": 0}},
           "lm": {"param": "multiplier", "with": {"normalizeColor": 1}},
-          "nits": {"param": "multiplier", "with": {"normalizeColor": 2}}
+          "nits": {"param": "multiplier", "with": {"normalizeColor": 2}},
+          "W": {"param": "multiplier", "with": {"normalizeColor": 3}},
+          "W/m2/sr": {"param": "multiplier", "with": {"normalizeColor": 4}}
         },
         "default": {"value": 1500, "unit": "lm"}
       }
@@ -54,6 +57,54 @@
       "set": {"type": 2},
       "requires": ["radius"],
       "fields": {"radius": "size0"}
+    },
+    "sun": {
+      "objects": {
+        "light": {"class": [1932264323, 2107193206], "super": "light"},
+        "sky": {"class": [1212681038, 1660902032], "super": "texmap"}
+      },
+      "set": {"sky.manual_sun_node": true, "sky.sun_node": "@light:node"},
+      "environment": "@sky",
+      "aim": "from_position",
+      "distance_m": 10,
+      "oriented": true,
+      "fields": {
+        "enabled": "enabled",
+        "size": {"param": "size_multiplier", "min": 0.01},
+        "turbidity": {"param": "turbidity", "min": 1.8, "max": 20},
+        "ozone": {"param": "ozone", "min": 0, "max": 1}
+      },
+      "intensity": {
+        "units": {"renderer": {"param": "intensity_multiplier", "min": 0}},
+        "default": {"value": 1, "unit": "renderer"}
+      }
+    },
+    "emitter": {
+      "objects": {"material": {"class": [2093950526, 1062943161], "super": "material"}},
+      "set": {"compensate_exposure": false, "texmap_on": false, "color": [1.0, 1.0, 1.0]},
+      "defaults": {"double_sided": false},
+      "fields": {"rgb": "color", "double_sided": "twoSided"},
+      "intensity": {
+        "units": {"renderer": {"param": "multiplier"}},
+        "calibrated": {
+          "nits": {"unit": "renderer", "factor": 0.0020943951, "basis": "measured: a VRayLightMtl panel lights a floor as a VRayLight of the same luminance does, within 0.1 % (1500/pi cd/m2 per unit)"}
+        },
+        "colour_dims": true,
+        "default": {"value": 1000, "unit": "nits"}
+      }
+    },
+    "none": {
+      "objects": {"map": {"class": [1492659060, 1941396863], "super": "texmap"}},
+      "match": {"color": [0.0, 0.0, 0.0]},
+      "set": {"color": [0.0, 0.0, 0.0]},
+      "environment": "@map",
+      "guards": [
+        {
+          "param": "environment_gi_on",
+          "equals": false,
+          "message": "V-Ray's GI environment override is on and lights the scene instead of the 3ds Max environment; turn it off with settings={'environment_gi_on': False}."
+        }
+      ]
     },
     "hdri": {
       "objects": {
@@ -87,7 +138,44 @@
         "units": {"renderer": {"param": "multiplier"}},
         "default": {"value": 1, "unit": "renderer"}
       }
+    },
+    "camera": {
+      "objects": {"camera": {"class": [1079918574, 1332024254], "super": "camera"}},
+      "set": {"targeted": false, "specify_fov": true, "vignetting": false},
+      "aim": "-z",
+      "oriented": true,
+      "defaults": {"fov": 50},
+      "fields": {
+        "fov": {"param": "fov", "min": 1, "max": 179},
+        "f_number": {"param": "f_number", "min": 0.5, "max": 128},
+        "vertical_shift": "vertical_shift",
+        "horizontal_shift": "horizontal_shift"
+      },
+      "exposure": {
+        "mode": "ev",
+        "param": "exposure_value",
+        "with": {"exposure": 2},
+        "ev_offset": -0.0954,
+        "min": -6.0,
+        "max": 21.0
+      },
+      "white_balance": {
+        "mode": "kelvin",
+        "param": "temperature",
+        "with": {"whiteBalance_preset": 7},
+        "min": 1000.0,
+        "max": 30000.0
+      }
     }
+  },
+  "settings": {
+    "samples": {"param": "progressive_maxSamples", "min": 1, "max": 10000},
+    "noise": {"param": "progressive_noise_threshold", "min": 0, "max": 1}
+  },
+  "quality": {
+    "draft": {"samples": 24, "noise": 0.05},
+    "preview": {"samples": 100, "noise": 0.02},
+    "final": {"samples": 500, "noise": 0.008}
   },
   "enums": [
     {

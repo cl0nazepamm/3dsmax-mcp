@@ -45,7 +45,12 @@ MAXScript pitfalls.
 
 ### Lighting and rendering
 - Read the `notes` in `mx.render_setup()` once per renderer before lighting: they hold what differs (which units exist, how the sun is placed, what a kind cannot do).
-- An over- or underexposed frame is fixed on the camera or the lights, then rendered again in the same call.
+- Use real photometric units (`lm`, `cd`, `nits` or `preset="led_bulb"|"studio_key"|...`) on lights and `ev` (EV100, `"auto"`, or `"sunny"|"overcast"|"studio"|"interior"|...`) + `white_balance` (K) on the camera so exposure matches across V-Ray, Arnold, Octane, FStorm, Corona and ART.
+- Glowing geometry (bulbs, strips, screens) is a `render_setup` light of kind `emitter` on the objects' names, in `lm` or `nits`; an interior or a studio with no sky takes `environment={"kind": "none"}`. Never hand-tune an emissive material's power.
+- When the user asks for look-dev or preview renders, use `agent_viewport` (`action="open"`, then `action="render"` with `mode="octane_vfb"|"arnold"|"vray_vfb"|"corona_vfb"`, `action="capture"`, and `action="stop_capture"` when done; in `run_python`: `mx.open_viewport()`, `mx.viewport_render(mode)`, `mx.show(mx.viewport_capture())`, `mx.show(mx.viewport_stop_capture())`). The matching renderer must be active first, and Octane reports `converged=True` once done.
+- `AGENT VIEWPORT` is always a free perspective view, not a scene camera: live previews do not reflect a scene camera's `ev`, `white_balance` or framing. Use `render_setup(render={"camera": "Cam", ...})` to verify camera exposure/framing, for final stills, or on renderers without a live preview mode (FStorm, ART).
+- An over- or underexposed camera render is fixed on the camera (`ev` or `exposure_comp`) rather than distorting physical light intensities, then verified with `render_setup(render={"camera": ...})`.
+- Octane Standalone bridge: use `mx.octane.send()` (`method="orbx"` default, `nodes`/`layers` for selective geo export, loads into a clean `.ocs` workspace as a `GT_REFERENCE` node by default; `"ocs"` opt-in for iterative 3-way `mx.octane.sync()`), `mx.octane.compare()`, `mx.octane.status()`, and `mx.octane.render()` / `job()` / `cancel()`. Pass `into="append"` only when asked to keep the open Studio scene, and `discard=True` only after the user agrees to replace an open project.
 
 ### Viewport
 - Open `agent_viewport(action="open")` before inspection captures, so they never move the user's view. Release and reopen it after a scene load.

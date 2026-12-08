@@ -24,7 +24,7 @@ from ._node import Box, Node, Point3
 from ._runtime import (MaxToolError, call, find_tools, help, maxscript, ms_value, node_handle, node_name,
                        set_backend, show, tools)
 
-_DOMAINS = ("objects", "modeling", "shading", "view")
+_DOMAINS = ("objects", "modeling", "shading", "view", "octane")
 _CORE = ["Box", "MaxToolError", "Node", "Point3", "call", "find_tools", "help", "maxscript", "ms_value",
          "node_handle", "node_name", "set_backend", "show", "tools"]
 
