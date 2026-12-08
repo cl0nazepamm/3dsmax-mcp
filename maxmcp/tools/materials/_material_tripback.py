@@ -11,8 +11,8 @@ PBR_RENDERER_REGISTRY: list[dict[str, Any]] = [
     {
         "renderer": "openpbr",
         "label": RENDERER_LABELS["openpbr"],
-        "max_class": "OpenPBRMaterial",
-        "ask_as": ["OpenPBRMaterial", "OpenPBR_Material", "OpenPBR_Mtl", "openpbr"],
+        "max_class": "OpenPBR_Material",
+        "ask_as": ["OpenPBR_Material", "OpenPBRMaterial", "OpenPBR_Mtl", "openpbr"],
         "default": True,
     },
     {
@@ -55,7 +55,7 @@ PBR_RENDERER_REGISTRY: list[dict[str, Any]] = [
     {
         "renderer": "materialx",
         "label": RENDERER_LABELS["materialx"],
-        "max_class": "OpenPBRMaterial",
+        "max_class": "OpenPBR_Material",
         "ask_as": ["MaterialX", "materialx", "mtlx"],
     },
     {
@@ -98,7 +98,7 @@ def material_class_hint(
     return {
         "param": "material_class",
         "applies_to": applies_to,
-        "default": "OpenPBRMaterial",
+        "default": "OpenPBR_Material",
         "renderers": renderers,
         "supported_material_classes": primary_ask_as,
         "summary": (
@@ -137,7 +137,7 @@ def wrap_material_tool_result(
     include_hint: bool = True,
     **extra: Any,
 ) -> dict[str, Any]:
-    resolved_class = (material_class or "").strip() or "OpenPBRMaterial"
+    resolved_class = (material_class or "").strip() or "OpenPBR_Material"
     label = RENDERER_LABELS.get(renderer, renderer)
     failure = script_failure(message)
     if failure is not None:

@@ -22,6 +22,7 @@ All notable changes to this project are documented here.
 - **`agent_viewport(action="render", mode="arnold")`** switches on Arnold's GPU viewport renderer in the agent view only; captures read its image. `shaded` switches it off.
 - **`agent_viewport(action="render", mode="octane_vfb")`** opens Octane's viewer locked to the agent view as a quick preview (256 samples, denoised; both restored on stop). A capture after the agent view moved locks the viewer to the new view first, and `converged` turns true when the viewer reports done. `capture_screen` takes `target="octane_vfb"`.
 - **Check for updates in About 3dsmax-mcp.** **CHECK UPDATES** compares the installed version with the latest GitHub release. When a newer one is out it says so, and the button opens that release's download page.
+- **`pbr_palette_maxscript_for_folder`** (`maxmcp/tools/materials/_pbr_material_builder.py`) returns the script `palette_laydown(slot_content="pbr_material")` sends for a folder, built without an MCP session. CloneTools' Texture Folder Palette builds its grouped PBR materials with it, so both tools make the same material from the same folder.
 
 ### Changed
 
@@ -30,11 +31,16 @@ All notable changes to this project are documented here.
 - **The Scanline preset is the generic preset.** It serves Scanline and every renderer without a preset of its own with 3ds Max photometric lights and the Physical camera, so `render_setup` builds lights and cameras on any renderer. Such a renderer used to be refused.
 - **ActiveShade is gone from the agent viewport**: `mode="activeshade"` and `renderer_source` are refused, and `sdk`'s `agent_viewport().render()` takes the mode only. Previews are the renderers' own: Arnold's viewport renderer and the V-Ray and Corona frame buffers.
 - **The server runs on the mcp 2.x Python SDK** (`mcp[cli]>=2.3.0,<3.0.0`, `MCPServer` in place of FastMCP), whose 1.x line gets only critical fixes. Tools, profiles and replies are unchanged. A call the client cancels now gets no reply at all, as the MCP spec asks; it used to be answered with an error.
+- **A translucency map is reported as skipped on OpenPBR, MaterialX and Physical.** It was wired to the transmission or transparency color, whose weight is 0, so it did nothing while the reply listed it as wired.
+- **Material hints name `OpenPBR_Material`**, the class 3ds Max 2027 has. `OpenPBRMaterial` is still accepted.
 
 ### Fixed
 
 - `render_setup` and `plugin_patch` edit an existing Arnold Light, and a sun's sky while Arnold's viewport renderer runs. MAXtoA's renderer keeps a reference to every Arnold Light and the viewport renderer one to the environment map, and both counted as a second use, so every such edit failed with `SHARED_RESOURCE`. References a renderer holds, and ones nothing in the scene reaches, no longer count.
 - `mx.show` returns `agent_viewport` captures and `render_setup` renders with the reply. Both keep their image one level down (`capture`, `render`), so it returned `False` and attached nothing.
+- Data textures load raw on V-Ray, Physical, Redshift and OpenPBR materials, as they already did on Corona: roughness, metalness, normal, AO, opacity, height and packed channel maps. A plain Bitmaptexture reads an 8-bit file as sRGB with gamma 2.2, which bent normals and shifted roughness and metalness. A packed ORM split through UberBitmap2 reads its file as Raw; its "auto" color space read it as sRGB.
+- OpenPBR materials wire an opacity map to `geometry_opacity_map`; none of the slots tried before exists on `OpenPBR_Material`, so opacity was always skipped. An emission map sets `emission_weight` to 1, whose default of 0 hid it. Each channel tries the exact OpenPBR slot first.
+- Physical materials take a normal map at full strength: `bump_map_amt` is set to 1.0, from the material's default of 0.3.
 
 ## [2.0.1] — 2026-11-20
 

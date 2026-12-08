@@ -43,18 +43,23 @@ _PBR_SLOT_CANDIDATES: dict[str, dict[str, list[str]]] = {
         "opacity": ["opacityTexmap"], "emission": ["selfIllumTexmap"],
         "translucency": ["translucencyColorTexmap"],
     },
+    # OpenPBR_Material slot names as 3ds Max 2027 publishes them, each followed by the
+    # PhysicalMaterial slot mcp_createOpenPbrPreferred falls back to. Normals go through a
+    # Normal_Bump in bump_map, as Autodesk's own OpenPBR <-> UsdPreviewSurface mapping does
+    # (USD for 3ds Max, default.material_conversion). No translucency slot: OpenPBR's
+    # transmission is see-through glass, and its weight is 0, so wiring a translucency map
+    # to transmission_color_map did nothing while reporting the channel as wired.
     "openpbr": {
-        "diffuse":      ["base_color_map", "baseColor_map", "basecolor_map", "base_map", "diffuse_map"],
-        "ao":           ["base_color_map", "baseColor_map", "basecolor_map", "base_map", "diffuse_map"],
-        "roughness":    ["roughness_map", "specular_roughness_map", "base_roughness_map"],
-        "glossiness":   ["roughness_map", "specular_roughness_map", "base_roughness_map"],
-        "metallic":     ["metalness_map", "metallic_map", "base_metalness_map"],
-        "normal":       ["bump_map", "normal_map"],
-        "bump":         ["bump_map", "normal_map"],
+        "diffuse":      ["base_color_map"],
+        "ao":           ["base_color_map"],
+        "roughness":    ["specular_roughness_map", "roughness_map"],
+        "glossiness":   ["specular_roughness_map", "roughness_map"],
+        "metallic":     ["base_metalness_map", "metalness_map"],
+        "normal":       ["bump_map"],
+        "bump":         ["bump_map"],
         "displacement": ["displacement_map"],
-        "opacity":      ["opacity_map", "cutout_map", "transparency_map"],
-        "emission":     ["emission_color_map", "emit_color_map", "emission_map"],
-        "translucency": ["transmission_color_map", "trans_color_map", "transmission_map"],
+        "opacity":      ["geometry_opacity_map", "cutout_map"],
+        "emission":     ["emission_color_map", "emit_color_map"],
         "specular":     ["specular_color_map", "refl_color_map"],
     },
     "physical": {
@@ -67,22 +72,24 @@ _PBR_SLOT_CANDIDATES: dict[str, dict[str, list[str]]] = {
         "bump":         ["bump_map"],
         "displacement": ["displacement_map"],
         "opacity":      ["cutout_map"],
-        "emission":     ["emit_color_map", "emission_map"],
-        "translucency": ["trans_color_map", "transparency_map"],
+        # emit_color_map is the emission color; emission_map is its weight.
+        "emission":     ["emit_color_map"],
+        # No translucency: trans_color_map tints transparency, whose weight is 0, and
+        # transparency_map is that weight, so neither slot shows a translucency map.
         "specular":     ["refl_color_map"],
     },
+    # The same OpenPBR_Material (or its PhysicalMaterial fallback), fed by MaterialX OSL nodes.
     "materialx": {
-        "diffuse":      ["base_color_map", "baseColor_map", "basecolor_map", "base_map", "diffuse_map"],
-        "ao":           ["base_color_map", "baseColor_map", "basecolor_map", "base_map", "diffuse_map"],
-        "roughness":    ["roughness_map", "specular_roughness_map", "base_roughness_map"],
-        "glossiness":   ["roughness_map", "specular_roughness_map", "base_roughness_map"],
-        "metallic":     ["metalness_map", "metallic_map", "base_metalness_map"],
-        "normal":       ["bump_map", "normal_map"],
-        "bump":         ["bump_map", "normal_map"],
+        "diffuse":      ["base_color_map"],
+        "ao":           ["base_color_map"],
+        "roughness":    ["specular_roughness_map", "roughness_map"],
+        "glossiness":   ["specular_roughness_map", "roughness_map"],
+        "metallic":     ["base_metalness_map", "metalness_map"],
+        "normal":       ["bump_map"],
+        "bump":         ["bump_map"],
         "displacement": ["displacement_map"],
-        "opacity":      ["opacity_map", "cutout_map", "transparency_map"],
-        "emission":     ["emission_color_map", "emit_color_map", "emission_map"],
-        "translucency": ["transmission_color_map", "trans_color_map", "transmission_map"],
+        "opacity":      ["geometry_opacity_map", "cutout_map"],
+        "emission":     ["emission_color_map", "emit_color_map"],
         "specular":     ["specular_color_map", "refl_color_map"],
     },
     "arnold": {
@@ -202,6 +209,9 @@ RENDERER_CLASSES: dict[str, str] = {
     "octane_pbr": "Open_PBR_Surf__Mtl",
     "octane_universal": "Universal_material",
 }
+# Renderers whose texture nodes are native Bitmaptextures, loaded through mcp_pbrBitmap so
+# that data maps (roughness, metalness, normal, packed ORM ...) stay raw.
+_BITMAPTEXTURE_RENDERERS = {"corona", "vray", "physical", "redshift", "openpbr"}
 # Starts the message a script throws when that class is missing (see script_failure).
 PLUGIN_MISSING = "PLUGIN_MISSING: "
 
@@ -298,9 +308,9 @@ def pbr_renderer_setup_lines(
     lines: list[str] = renderer_installed_lines(renderer)
     if renderer in {"fstorm", "fstorm_pbr"}:
         return lines + fstorm_setup_lines()
-    if renderer == "corona":
+    if renderer in _BITMAPTEXTURE_RENDERERS:
         lines.extend([
-            "fn mcp_coronaBitmap path nodeName rawData = (",
+            "fn mcp_pbrBitmap path nodeName rawData = (",
             "    local b = undefined",
             "    local mode = try (ColorPipelineMgr.Mode) catch (#Gamma)",
             "    if rawData and (mode == #OCIO_Default or mode == #OCIO_Custom) then (",
@@ -308,7 +318,7 @@ def pbr_renderer_setup_lines(
             "        for space in ColorPipelineMgr.GetFileIOColorSpaceList() where rawSpace == undefined do (",
             '            if findItem #("raw", "utility - raw") (toLower space) > 0 do rawSpace = space',
             "        )",
-            '        if rawSpace == undefined do throw "Cannot identify a Raw input color space for Corona data textures in this OCIO configuration"',
+            '        if rawSpace == undefined do throw "Cannot identify a Raw input color space for data textures in this OCIO configuration"',
             "        b = openBitmap path colorSpace:rawSpace",
             '        if b == undefined do throw ("Could not read texture: " + path)',
             '        if b.colorSpaceStatus != #normal do throw ("Raw texture color space was not accepted: " + path)',
@@ -445,15 +455,14 @@ def pbr_per_group_lines(
             lines.append(f'    local {var} = Image_MTX()')
             lines.append(f'    {var}.name = "{tex_name}"')
             lines.append(f'    {var}.filename = @"{path_literal}"')
-        elif renderer == "corona":
-            # Native Bitmap is supported by Corona and lets the input transfer
-            # be explicit without inventing CoronaBitmap color-space enums.
-            # Color inputs keep Max's input color policy; scalar/normal inputs
-            # are raw data, including packed channel maps.
-            raw = "true" if channel not in _COLOR_CHANNELS else "false"
-            lines.append(f'    local {var} = mcp_coronaBitmap @"{path_literal}" "{tex_name}" {raw}')
         else:
-            lines.append(f'    local {var} = Bitmaptexture name:"{tex_name}" filename:@"{path_literal}"')
+            # Corona, V-Ray, Physical, Redshift and OpenPBR read a native Bitmaptexture.
+            # Color inputs keep Max's input color policy; scalar and normal inputs, packed
+            # channel maps included, are raw data. A plain Bitmaptexture of an 8-bit file
+            # loads as sRGB with gamma 2.2 (measured on 3ds Max 2027), which bends normals
+            # and shifts roughness and metalness.
+            raw = "true" if channel not in _COLOR_CHANNELS else "false"
+            lines.append(f'    local {var} = mcp_pbrBitmap @"{path_literal}" "{tex_name}" {raw}')
 
     def add_orm_split(prefix: str, fpath: Path) -> dict[str, str]:
         path_literal = safe_string(_ms_path(fpath))
@@ -520,6 +529,8 @@ def pbr_per_group_lines(
             f"    {uber}.OSLPath = oslPath",
             f"    {uber}.OSLAutoUpdate = true",
             f'    {uber}.filename = @"{path_literal}"',
+            # UberBitmap2 defaults to "auto", which reads an 8-bit file as sRGB; ORM is data.
+            f'    {uber}.filename_colorspace = "Raw"',
             f"    local {out_r} = MultiOutputChannelTexmapToTexmap()",
             f"    {out_r}.sourceMap = {uber}",
             f"    {out_r}.outputChannelIndex = {_UBER_OUT_R}",
@@ -678,6 +689,10 @@ def pbr_per_group_lines(
             if "bump" in map_vars:
                 lines.append(f"    {final_normal}.bump_map = {map_vars['bump']}")
         add_wire(f"slot_{idx}_normal", "normal", final_normal, slots["normal"])
+        if renderer in {"physical", "openpbr", "materialx"}:
+            # PhysicalMaterial's bump_map_amt defaults to 0.3, which flattens a normal map to
+            # 30%; OpenPBR_Material's is already 1.0.
+            lines.append(f"    try ({mat_var}.bump_map_amt = 1.0) catch ()")
         if is_octane and "bump" in map_vars:
             add_wire(f"slot_{idx}_bump", "bump", map_vars["bump"], slots["bump"])
     elif "bump" in map_vars:
@@ -732,6 +747,10 @@ def pbr_per_group_lines(
         wire_var = map_vars[channel]
         if renderer == "corona" and channel == "emission":
             lines.append(f"    {mat_var}.selfIllumLevel = 1.0")
+        if renderer in {"openpbr", "materialx"} and channel == "emission":
+            # OpenPBR_Material's emission_weight defaults to 0, which hides emission_color_map.
+            # Strength stays at emission_luminance; PhysicalMaterial's emission is already 1.
+            lines.append(f'    mcp_setFirstValue {mat_var} #("emission_weight") 1.0')
         if renderer == "corona" and channel == "translucency":
             lines.extend([f"    {mat_var}.useThinMode = true", f"    {mat_var}.translucencyFraction = 0.5"])
         if channel == "displacement" and is_octane:
@@ -750,3 +769,148 @@ def pbr_per_group_lines(
         lines.append('    skippedList += "ior(no map slot), "')
 
     return lines
+
+
+def pbr_palette_maxscript(
+    groups: list[dict],
+    start_slot: int,
+    open_editor: bool,
+    material_prefix: str,
+    renderer: str,
+    include_displacement: bool = True,
+    unmatched_count: int = 0,
+    duplicate_count: int = 0,
+    library_groups: list[dict] | None = None,
+) -> str:
+    """Generate MAXScript for one fully wired PBR material per texture set, placed in Material Editor slots."""
+    renderer_label = RENDERER_LABELS[renderer]
+    library_groups = library_groups or []
+
+    lines = list(pbr_helpers_preamble_lines())
+    lines.extend([
+        "local loaded = #()",
+        "local libraryLoaded = #()",
+        "local classes = #()",
+        "local errors = #()",
+        "local skipped = #()",
+        f"local slotIndex = {start_slot}",
+    ])
+    lines.extend(pbr_renderer_setup_lines(
+        renderer,
+        needs_uberbitmap_osl=groups_need_uberbitmap_osl(groups + library_groups, renderer),
+    ))
+
+    if open_editor:
+        lines.extend([
+            "try (MatEditor.mode = #basic) catch ()",
+            "try (MatEditor.Open()) catch ()",
+        ])
+
+    for idx, group in enumerate(groups, start=1):
+        mat_name = safe_string(f"{material_prefix}{group['name']}")
+        mat_var = f"mat_{idx}"
+
+        lines.append("try (")
+        lines.extend(pbr_per_group_lines(
+            group,
+            idx=idx,
+            mat_var=mat_var,
+            mat_name=mat_name,
+            renderer=renderer,
+            include_displacement=include_displacement,
+        ))
+        lines.extend([
+            f"    try (medit.PutMtlToMtlEditor {mat_var} slotIndex) catch (meditMaterials[slotIndex] = {mat_var})",
+            "    try (medit.SetActiveMtlSlot slotIndex true) catch (activeMeditSlot = slotIndex)",
+            f'    append loaded ((slotIndex as string) + ": " + {mat_var}.name + " [" + channelList + "]")',
+            f'    if skippedList != "" do append skipped ({mat_var}.name + ": " + skippedList)',
+            f"    appendIfUnique classes ((classOf {mat_var}) as string)",
+            "    slotIndex += 1",
+            f') catch (append errors ("{mat_name}: " + (getCurrentException())))',
+        ])
+
+    for idx, group in enumerate(library_groups, start=len(groups) + 1):
+        mat_name = safe_string(f"{material_prefix}{group['name']}")
+        mat_var = f"lib_{idx}"
+
+        lines.append("try (")
+        lines.extend(pbr_per_group_lines(
+            group,
+            idx=idx,
+            mat_var=mat_var,
+            mat_name=mat_name,
+            renderer=renderer,
+            include_displacement=include_displacement,
+        ))
+        lines.extend([
+            f"    try (append currentMaterialLibrary {mat_var}) catch ()",
+            f'    append libraryLoaded ("lib: " + {mat_var}.name + " [" + channelList + "]")',
+            f'    if skippedList != "" do append skipped ({mat_var}.name + ": " + skippedList)',
+            f"    appendIfUnique classes ((classOf {mat_var}) as string)",
+            f') catch (append errors ("{mat_name}: " + (getCurrentException())))',
+        ])
+
+    lines.extend([
+        f'local msg = "Loaded " + (loaded.count as string) + " grouped PBR material(s) into Material Editor slots using {renderer_label}"',
+        'if skipped.count > 0 do msg += " | Skipped: " + (skipped as string)',
+        'if loaded.count > 0 do msg += " [" + loaded[1] + " .. " + loaded[loaded.count] + "]"',
+        'if libraryLoaded.count > 0 do msg += " | Library: " + (libraryLoaded.count as string) + " material(s)"',
+        'if libraryLoaded.count > 0 do msg += " [" + libraryLoaded[1] + " .. " + libraryLoaded[libraryLoaded.count] + "]"',
+        'if classes.count > 0 do msg += " | Classes: " + (classes as string)',
+        f'if {unmatched_count} > 0 do msg += " | Unmatched image(s) skipped: {unmatched_count}"',
+        f'if {duplicate_count} > 0 do msg += " | Duplicate channel file(s) skipped: {duplicate_count}"',
+        'if errors.count > 0 do (',
+        '    msg += " | Errors: "',
+        '    for i = 1 to errors.count do (',
+        '        if i > 1 do msg += "; "',
+        '        msg += errors[i]',
+        '    )',
+        ')',
+        "msg",
+    ])
+    return "(\n    " + "\n    ".join(lines) + "\n)"
+
+
+def pbr_palette_maxscript_for_folder(
+    folder: str,
+    renderer: str = "openpbr",
+    recursive: bool = False,
+    start_slot: int = 1,
+    max_slots: int = 24,
+    open_editor: bool = True,
+    material_prefix: str = "tex_",
+    include_displacement: bool = True,
+) -> str:
+    """The script palette_laydown(slot_content="pbr_material") sends with its default
+    sampling, for callers outside an MCP session (CloneTools' Texture Folder Palette):
+    the same scan, channel detection, grouping and builder. Raises ValueError with the
+    reason when there is nothing to build."""
+    from ._material_detection import (
+        _DEFAULT_CHANNEL_PATTERNS,
+        _group_texture_files_for_pbr,
+        scan_texture_files,
+    )
+    from ._palette_sampling import split_palette_and_library
+
+    if renderer not in RENDERER_LABELS:
+        raise ValueError(f"Unknown renderer {renderer!r}; use one of {sorted(RENDERER_LABELS)}")
+    start_slot = max(1, min(24, int(start_slot)))
+    max_slots = max(1, min(24 - start_slot + 1, int(max_slots)))
+    files = scan_texture_files(folder, recursive)
+    if not files:
+        raise ValueError(f"No image files found in: {folder}")
+    groups, unmatched, duplicates = _group_texture_files_for_pbr(files, _DEFAULT_CHANNEL_PATTERNS)
+    if not groups:
+        stems = [f.stem for f in files[:10]]
+        raise ValueError(f"No texture sets matched any PBR channel pattern. File stems: {stems}")
+    palette_groups, _ = split_palette_and_library(groups, max_slots=max_slots, overflow_mode="truncate")
+    return pbr_palette_maxscript(
+        palette_groups,
+        start_slot,
+        open_editor,
+        material_prefix,
+        renderer,
+        include_displacement=include_displacement,
+        unmatched_count=len(unmatched),
+        duplicate_count=len(duplicates),
+    )

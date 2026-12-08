@@ -54,6 +54,7 @@ from ._material_detection import (
 from ._material_shell import build_shell_wrap_maxscript, _extract_material_builder_body
 from ._pbr_material_builder import (
     RENDERER_LABELS as _PBR_RENDERER_LABELS,
+    pbr_palette_maxscript as _build_material_editor_pbr_palette_maxscript,
     groups_need_uberbitmap_osl as _pbr_groups_need_uberbitmap_osl,
     pbr_helpers_preamble_lines as _pbr_helpers_preamble_lines,
     pbr_per_group_lines as _pbr_per_group_lines,
@@ -1153,106 +1154,6 @@ def _build_material_editor_palette_maxscript(
     return "(\n    " + "\n    ".join(lines) + "\n)"
 
 
-def _build_material_editor_pbr_palette_maxscript(
-    groups: list[dict],
-    start_slot: int,
-    open_editor: bool,
-    material_prefix: str,
-    renderer: str,
-    include_displacement: bool = True,
-    unmatched_count: int = 0,
-    duplicate_count: int = 0,
-    library_groups: list[dict] | None = None,
-) -> str:
-    """Generate MAXScript for one fully wired PBR material per texture set, placed in Material Editor slots."""
-    renderer_label = _PBR_RENDERER_LABELS[renderer]
-    library_groups = library_groups or []
-
-    lines = list(_pbr_helpers_preamble_lines())
-    lines.extend([
-        "local loaded = #()",
-        "local libraryLoaded = #()",
-        "local classes = #()",
-        "local errors = #()",
-        "local skipped = #()",
-        f"local slotIndex = {start_slot}",
-    ])
-    lines.extend(_pbr_renderer_setup_lines(
-        renderer,
-        needs_uberbitmap_osl=_pbr_groups_need_uberbitmap_osl(groups + library_groups, renderer),
-    ))
-
-    if open_editor:
-        lines.extend([
-            "try (MatEditor.mode = #basic) catch ()",
-            "try (MatEditor.Open()) catch ()",
-        ])
-
-    for idx, group in enumerate(groups, start=1):
-        mat_name = safe_string(f"{material_prefix}{group['name']}")
-        mat_var = f"mat_{idx}"
-
-        lines.append("try (")
-        lines.extend(_pbr_per_group_lines(
-            group,
-            idx=idx,
-            mat_var=mat_var,
-            mat_name=mat_name,
-            renderer=renderer,
-            include_displacement=include_displacement,
-        ))
-        lines.extend([
-            f"    try (medit.PutMtlToMtlEditor {mat_var} slotIndex) catch (meditMaterials[slotIndex] = {mat_var})",
-            "    try (medit.SetActiveMtlSlot slotIndex true) catch (activeMeditSlot = slotIndex)",
-            f'    append loaded ((slotIndex as string) + ": " + {mat_var}.name + " [" + channelList + "]")',
-            f'    if skippedList != "" do append skipped ({mat_var}.name + ": " + skippedList)',
-            f"    appendIfUnique classes ((classOf {mat_var}) as string)",
-            "    slotIndex += 1",
-            f') catch (append errors ("{mat_name}: " + (getCurrentException())))',
-        ])
-
-    for idx, group in enumerate(library_groups, start=len(groups) + 1):
-        mat_name = safe_string(f"{material_prefix}{group['name']}")
-        mat_var = f"lib_{idx}"
-
-        lines.append("try (")
-        lines.extend(_pbr_per_group_lines(
-            group,
-            idx=idx,
-            mat_var=mat_var,
-            mat_name=mat_name,
-            renderer=renderer,
-            include_displacement=include_displacement,
-        ))
-        lines.extend([
-            f"    try (append currentMaterialLibrary {mat_var}) catch ()",
-            f'    append libraryLoaded ("lib: " + {mat_var}.name + " [" + channelList + "]")',
-            f'    if skippedList != "" do append skipped ({mat_var}.name + ": " + skippedList)',
-            f"    appendIfUnique classes ((classOf {mat_var}) as string)",
-            f') catch (append errors ("{mat_name}: " + (getCurrentException())))',
-        ])
-
-    lines.extend([
-        f'local msg = "Loaded " + (loaded.count as string) + " grouped PBR material(s) into Material Editor slots using {renderer_label}"',
-        'if skipped.count > 0 do msg += " | Skipped: " + (skipped as string)',
-        'if loaded.count > 0 do msg += " [" + loaded[1] + " .. " + loaded[loaded.count] + "]"',
-        'if libraryLoaded.count > 0 do msg += " | Library: " + (libraryLoaded.count as string) + " material(s)"',
-        'if libraryLoaded.count > 0 do msg += " [" + libraryLoaded[1] + " .. " + libraryLoaded[libraryLoaded.count] + "]"',
-        'if classes.count > 0 do msg += " | Classes: " + (classes as string)',
-        f'if {unmatched_count} > 0 do msg += " | Unmatched image(s) skipped: {unmatched_count}"',
-        f'if {duplicate_count} > 0 do msg += " | Duplicate channel file(s) skipped: {duplicate_count}"',
-        'if errors.count > 0 do (',
-        '    msg += " | Errors: "',
-        '    for i = 1 to errors.count do (',
-        '        if i > 1 do msg += "; "',
-        '        msg += errors[i]',
-        '    )',
-        ')',
-        "msg",
-    ])
-    return "(\n    " + "\n    ".join(lines) + "\n)"
-
-
 def _palette_laydown_impl(
     texture_folder: str,
     start_slot: int = 1,
@@ -1277,7 +1178,7 @@ def _palette_laydown_impl(
     places raw Bitmaptexture maps directly into the palette slots. slot_content
     values like "pbr_material" or "full_pbr" group texture sets by filename and
     create one fully wired PBR material per slot. For grouped mode, material_class
-    may be OpenPBRMaterial, PhysicalMaterial, ai_standard_surface,
+    may be OpenPBR_Material, PhysicalMaterial, ai_standard_surface,
     RS_Standard_Material, VRayMtl, CoronaPhysicalMtl, MaterialX, Std_Surface_Mtl (octane_standard),
     Open_PBR_Surf__Mtl (octane_pbr), or Universal_material (octane_universal);
     OpenPBR is the default. Octane variants build with Image_MTX, Channel_picker
@@ -1554,10 +1455,10 @@ def create_shell_material(
             stems = [f.stem for f in files[:10]]
             return f"No textures matched any channel pattern. File stems: {stems}"
 
-        render_renderer = _renderer_from_material_class(render_material_class or "OpenPBRMaterial")
+        render_renderer = _renderer_from_material_class(render_material_class or "OpenPBR_Material")
         if render_renderer is None:
             return unsupported_material_class_result(
-                render_material_class or "OpenPBRMaterial", tool="create_shell_material",
+                render_material_class or "OpenPBR_Material", tool="create_shell_material",
             )
         export_renderer = render_renderer
         if export_material_class.strip():
