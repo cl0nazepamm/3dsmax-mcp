@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import anyio
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
 from .core.max_client import MaxClient
 from .core.tool_response import make_structured_tool
@@ -26,7 +26,7 @@ logging.basicConfig(level=logging.INFO, format="%(message)s")
 
 # Which tools MCP clients list: MCP_TOOL_PROFILE, else the user's mcp_config.ini, else code.
 profile = ToolProfile.configured()
-mcp = FastMCP("3dsmax-mcp", instructions=profile.instructions())
+mcp = MCPServer("3dsmax-mcp", instructions=profile.instructions())
 client = MaxClient()
 # Every tool function by name, for mx. run_python itself is not callable from a script.
 registry = ToolRegistry(client, skip=("python_api",))
@@ -36,17 +36,17 @@ if __name__ == "__main__" and __spec__ is not None:
 
 
 def _in_worker_thread(tool: Callable[..., Any]) -> Callable[..., Any]:
-    """The tool as a coroutine that runs it in a worker thread.
+    """The tool as a coroutine that runs it in a worker thread, abandoned when the call is cancelled.
 
-    FastMCP calls a plain function on its event loop, so a call waiting on a blocked 3ds Max
-    stopped the server reading anything else: the client's cancel went unanswered and every
-    later call timed out as if the connection had dropped. Off the loop, a later call gets
-    the bridge's own busy or not-responding reply. A call still runs start to finish on one
-    thread, as its thread-local state (target, transport, script run) requires.
+    Off the event loop, a call waiting on a blocked 3ds Max leaves the server reading, so a
+    later call gets the bridge's own busy or not-responding reply instead of a timeout. A
+    call still runs start to finish on one thread, as its thread-local state (target,
+    transport, script run) requires.
 
-    A cancelled call is abandoned: the SDK has already answered it, and a handler that
-    returns after its cancel makes the SDK answer twice, which ends the server. The thread
-    runs on until Max answers, keeping the pipe, so later calls are told Max is busy.
+    The SDK runs a plain function on a worker thread too, but waits for it through a cancel,
+    so a cancelled call would hold its handler until Max answered. Here the handler ends at
+    once; the SDK sends no reply for a cancelled call. The thread runs on until Max answers,
+    keeping the pipe, so later calls are told Max is busy.
     """
 
     @wraps(tool)

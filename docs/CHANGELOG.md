@@ -29,6 +29,7 @@ All notable changes to this project are documented here.
 - **The Octane sun's `intensity` is its whole daylight**, sun and sky, with 1 the physical sun (it scaled only the sun, against a sky set by `sky_intensity`). A `sky_intensity` other than 1 is refused on Octane, whose DayLight has no sky multiplier; `native={"SunIntensity": ...}` weakens the sun under the same sky.
 - **The Scanline preset is the generic preset.** It serves Scanline and every renderer without a preset of its own with 3ds Max photometric lights and the Physical camera, so `render_setup` builds lights and cameras on any renderer. Such a renderer used to be refused.
 - **ActiveShade is gone from the agent viewport**: `mode="activeshade"` and `renderer_source` are refused, and `sdk`'s `agent_viewport().render()` takes the mode only. Previews are the renderers' own: Arnold's viewport renderer and the V-Ray and Corona frame buffers.
+- **The server runs on the mcp 2.x Python SDK** (`mcp[cli]>=2.3.0,<3.0.0`, `MCPServer` in place of FastMCP), whose 1.x line gets only critical fixes. Tools, profiles and replies are unchanged. A call the client cancels now gets no reply at all, as the MCP spec asks; it used to be answered with an error.
 
 ### Fixed
 

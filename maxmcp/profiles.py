@@ -269,17 +269,18 @@ class ToolProfile:
 
     def _answer_bad_arguments_with_the_signature(self, manager: Any) -> None:
         """A signature tool has no schema to guide the model, so a refused call repeats the signature."""
-        from mcp.server.fastmcp.exceptions import ToolError
+        from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 
         original = manager.call_tool
         manuals = self._manuals
 
-        async def call_tool(name: str, arguments: dict[str, Any], context: Any = None,
+        async def call_tool(name: str, arguments: dict[str, Any], context: Any,
                             convert_result: bool = False) -> Any:
             try:
-                return await original(name, arguments, context=context, convert_result=convert_result)
+                return await original(name, arguments, context, convert_result=convert_result)
             except ToolError as exc:
-                if name not in manuals:
+                # A crash is a ToolError too; only refused arguments get the signature.
+                if name not in manuals or isinstance(exc, UnexpectedToolError):
                     raise
                 raise ToolError(
                     f"{exc}\nSignature: {name}{manuals[name]['signature']}\nPass numbers, booleans, arrays and "

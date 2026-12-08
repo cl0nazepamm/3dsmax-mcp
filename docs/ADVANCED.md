@@ -5,7 +5,7 @@ Technical reference for 3dsmax-mcp: architecture, build, tool calling, and secur
 ## Architecture
 
 ```
-AI agent  <-->  FastMCP (Python)  <-->  Native bridge (C++ GUP inside 3ds Max)
+AI agent  <-->  MCPServer (Python)  <-->  Native bridge (C++ GUP inside 3ds Max)
                                       |
                                       +--> MAXScript listener fallback
 ```
@@ -293,7 +293,7 @@ Regenerate the smoke catalog with `python scripts/codegen/gen_tool_smoke.py`.
 
 | Path | Purpose |
 |------|---------|
-| `maxmcp/server.py` | FastMCP entry; advertises the tools the profile lists, by default `run_python` and the instance routing tools |
+| `maxmcp/server.py` | MCP server entry (the mcp SDK's `MCPServer`); advertises the tools the profile lists, by default `run_python` and the instance routing tools |
 | `maxmcp/registry.py` | Finds a tool by name, checks its arguments, and backs `mx.help` and `mx.find_tools` |
 | `maxmcp/profiles.py`, `maxmcp/user_config.py` | The `code` and `full` tool profiles and the `tool_docs` modes of `full`; the `mcp_config.ini` settings that select them |
 | `maxmcp/mx/`, `maxmcp/inmax/` | The script API, and its host inside 3ds Max |
