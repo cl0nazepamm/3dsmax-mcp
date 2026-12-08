@@ -42,6 +42,7 @@ MAXScript pitfalls.
 ### Materials
 - OSL: `write_osl_shader`, then `introspect_osl` before wiring. The shader name must match `shader_name`; OSLMap lowercases parameter names.
 - `material_class` is the material's own class name: `PhysicalMaterial`, not `Physical` (the camera).
+- Before wiring or translating PBR materials (OpenPBR, glTF, USD), read `maxscript-materials-textures.md`: the verified OpenPBR_Material names and the weights that gate its maps, which textures must load raw, and the channel-split form exporters understand.
 
 ### Lighting and rendering
 - Read the `notes` in `mx.render_setup()` once per renderer before lighting: they hold what differs (which units exist, how the sun is placed, what a kind cannot do).

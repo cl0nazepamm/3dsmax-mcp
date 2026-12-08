@@ -7,18 +7,14 @@
 mat = StandardMaterial name:"MyMat" diffuse:red opacity:80.0
 $Box001.material = mat
 
--- Preferred neutral PBR target: OpenPBR.
--- Class spelling differs across Max builds; introspect/discover first.
-opbr = undefined
-try (opbr = OpenPBRMaterial name:"PBR_Mat") catch ()
-if opbr == undefined do try (opbr = OpenPBR_Material name:"PBR_Mat") catch ()
-if opbr == undefined do try (opbr = OpenPBR_Mtl name:"PBR_Mat") catch ()
-if opbr != undefined do (
-    try (opbr.base_color = color 200 150 100) catch ()
-    try (opbr.metalness = 0.0) catch ()
-    try (opbr.roughness = 0.3) catch ()
-    $Box001.material = opbr
-)
+-- Preferred neutral PBR target: OpenPBR. In 3ds Max 2027 the class is OpenPBR_Material,
+-- with the OpenPBR spec's parameter names (see "OpenPBR_Material" below): it has no
+-- .metalness or .roughness, and setting one inside try () fails silently.
+opbr = OpenPBR_Material name:"PBR_Mat"
+opbr.base_color = color 200 150 100
+opbr.base_metalness = 0.0
+opbr.specular_roughness = 0.3
+$Box001.material = opbr
 
 -- Physical Material is fallback/legacy when OpenPBR is unavailable.
 pmat = PhysicalMaterial name:"PBR_Mat"
@@ -115,6 +111,78 @@ Use PhysicalMaterial only when OpenPBR is unavailable, when converting legacy
 Max scenes that already use PhysicalMaterial, or when the user explicitly asks
 for Physical.
 
+## OpenPBR_Material (verified on 3ds Max 2027)
+
+- The class is `OpenPBR_Material`. `OpenPBRMaterial` and `OpenPBR_Mtl` do not exist in 2027.
+- Parameters use the OpenPBR spec names: `base_weight`, `base_color`, `base_metalness`,
+  `base_diffuse_roughness`, `specular_weight`, `specular_color`, `specular_roughness`,
+  `specular_roughness_anisotropy`, `specular_ior`, then the `transmission_*`, `subsurface_*`,
+  `coat_*`, `fuzz_*`, `emission_*` and `thin_film_*` groups, and `geometry_thin_walled`.
+- Every one of them except `geometry_thin_walled` has a map slot `<name>_map` with a
+  `<name>_map_on` switch (default true). Geometry slots: `bump_map`, `coat_bump_map` and
+  `displacement_map` (each with `*_amt`, default 1.0), `geometry_normal_map`,
+  `geometry_tangent_map`, `geometry_coat_normal_map`, `geometry_coat_tangent_map`,
+  `geometry_opacity_map`.
+- A lobe stays off while its weight is 0, whatever its maps hold. Defaults: `emission_weight`
+  0 (with `emission_color` white and `emission_luminance` 1000), `transmission_weight` 0,
+  `subsurface_weight` 0, `coat_weight` 0, `fuzz_weight` 0, `thin_film_weight` 0.
+  `base_weight` and `specular_weight` default to 1; `base_color` to 0.8 grey,
+  `specular_roughness` to 0.3, `specular_ior` to 1.5.
+- Normal map: a `Normal_Bump` holding the raw normal texture, in `bump_map`. Opacity:
+  `geometry_opacity_map`. Autodesk's USD exporter maps OpenPBR_Material this way
+  (`USD for 3ds Max 2027\Contents\scripts\materials\data_files\default.material_conversion`,
+  entry `max_open_pbr_to_usd_preview_surface`). Neither that mapping nor the MCP uses
+  `geometry_normal_map`; what it expects is not verified.
+- Not verified: whether a map replaces its parameter's value or multiplies it. Measure it
+  before a translator depends on either.
+- The MCP's own OpenPBR wiring is `_PBR_SLOT_CANDIDATES["openpbr"]` in
+  `maxmcp/tools/materials/_pbr_material_builder.py`.
+
+## Texture Color Space (verified on 3ds Max 2027, Gamma color mode)
+
+- `Bitmaptexture filename:` on an 8-bit file loads as color space sRGB with gamma 2.2. That is
+  right for color (base color, emission color, specular color) and wrong for data:
+  roughness, metalness, AO, opacity, height, normal and packed channel maps then read
+  curved values.
+- Load data raw: `Bitmaptexture bitmap:(openBitmap path gamma:1.0)`. The bitmap then reports
+  `gamma` 1.0 and `colorSpace` "raw". Under an OCIO color mode, open it in the
+  configuration's raw space instead: `mcp_pbrBitmap` in `_pbr_material_builder.py` handles
+  both modes, and Autodesk's USD plugin uses
+  `openBitmap path gamma:1.0 colorspace:ColorPipelineMgr.DataColorSpace`.
+- `UberBitmap2.osl` (in `<maxRoot>\OSL`): `Filename_ColorSpace` defaults to "auto", which reads
+  an 8-bit file as sRGB; set it to "Raw" for data. OSLMap lowercases the name, so it is
+  `.filename_colorspace`. `ManualGamma` defaults to 1.0.
+- Autodesk's USD exporter marks a texture raw from these settings: a Bitmaptexture when its
+  bitmap's gamma is 1.0, an UberBitmap2 when `ManualGamma` is 1.0. An UberBitmap2 holding
+  base color is therefore exported as raw; keep color maps in a Bitmaptexture.
+
+## Splitting Packed Channels (ORM and similar)
+
+- `UberBitmap2.osl` in an OSLMap, plus one `MultiOutputChannelTexmapToTexmap` per channel:
+  `.sourceMap` is the OSLMap, `.outputChannelIndex` is 1 rgb, 2 r, 3 g, 4 b, 5 a. Autodesk's
+  USD importer builds this form and its exporter writes it back as `UsdUVTexture` outputs
+  r/g/b. On a glTF Material, the Khronos glTF exporter installed on 2026-12-09 passed a
+  packed ORM split this way through unchanged, as `metallicRoughnessTexture` and
+  `occlusionTexture`.
+- `ColorCorrection` with `rewireMode = 3` and `rewireR`/`rewireG`/`rewireB` set to the channel
+  (0 r, 1 g, 2 b) also splits correctly for rendering. That same Khronos exporter crashed
+  (access violation) exporting one from a glTF Material's roughness slot, and its importer
+  creates such splits itself (`SetMetalRoughOccClrCorrectMap` in `KHRglTFImporter`).
+
+## Testing an Exporter or Importer from run_python
+
+- The Khronos glTF plug-in registers the exporters `KHRglTFExporter` (writes .glb) and
+  `KHRglTFExporterExporterPlugin` (writes .gltf + .bin), and the importers `KHRglTFImporter`
+  and `KHRglTFImporterImporterPlugin`.
+- Export the selection without dialogs:
+  `exportFile path #noPrompt selectedOnly:true using:KHRglTFExporterExporterPlugin`.
+- Save a copy of the scene first: `saveMaxFile path clearNeedSaveFlag:false useNewFile:false
+  quiet:true` writes the copy and leaves the open scene's name and unsaved state as they
+  were. An access violation inside an exporter reaches MAXScript as an exception and
+  `run_python` rolls back its own changes, but Max may not stay stable afterwards.
+- Judge the result from the written files, not from Max: read the .gltf JSON and decode the
+  images it references, because an exporter can re-encode or repack textures.
+
 ## Physical Material Properties (fallback/legacy)
 
 ```maxscript
@@ -146,8 +214,9 @@ p.coat_color = white
 p.coat_roughness = 0.0
 p.coat_ior = 1.52
 
--- Emission
-p.emission = 0.0
+-- Emission. Defaults: emission (the weight) 1.0, emit_color black, so nothing glows
+-- until a color or an emit_color_map is set.
+p.emission = 1.0
 p.emit_color = white
 p.emit_luminance = 1500.0
 p.emit_kelvin = 6500.0
@@ -157,17 +226,22 @@ p.scattering = 0.0
 p.sss_color = white
 p.sss_depth = 10.0
 
--- Map slots (use named properties)
+-- Map slots (use named properties). Color maps keep the sRGB default; data maps load
+-- raw and normal maps go through Normal_Bump (see "Texture Color Space").
+fn dataTex path = Bitmaptexture bitmap:(openBitmap path gamma:1.0)   -- Gamma color mode
 p.base_color_map = bitmaptexture filename:@"C:\tex\albedo.jpg"
-p.roughness_map = bitmaptexture filename:@"C:\tex\rough.jpg"
-p.metalness_map = bitmaptexture filename:@"C:\tex\metal.jpg"
-p.bump_map = bitmaptexture filename:@"C:\tex\normal.jpg"
-p.bump_map_amt = 1.0
-p.displacement_map = bitmaptexture filename:@"C:\tex\disp.exr"
-p.cutout_map = bitmaptexture filename:@"C:\tex\opacity.png"
-p.emission_map = bitmaptexture filename:@"C:\tex\emit.jpg"
-p.coat_map = bitmaptexture filename:@"C:\tex\coat.jpg"
-p.transparency_map = bitmaptexture filename:@"C:\tex\trans.jpg"
+p.roughness_map = dataTex @"C:\tex\rough.png"
+p.metalness_map = dataTex @"C:\tex\metal.png"
+nb = Normal_Bump()
+nb.normal_map = dataTex @"C:\tex\normal.png"
+p.bump_map = nb
+p.bump_map_amt = 1.0         -- default 0.3, which weakens a normal map to 30%
+p.displacement_map = dataTex @"C:\tex\disp.exr"
+p.cutout_map = dataTex @"C:\tex\opacity.png"
+p.emit_color_map = bitmaptexture filename:@"C:\tex\emit.jpg"   -- emission color
+p.emission_map = dataTex @"C:\tex\emit_weight.png"            -- emission weight
+p.coat_map = dataTex @"C:\tex\coat.png"                        -- coat weight
+p.transparency_map = dataTex @"C:\tex\trans.png"               -- transparency weight
 -- Enable/disable with *_map_on properties
 p.base_color_map_on = true
 p.roughness_map_on = true
@@ -463,16 +537,20 @@ close bmp
 ## Common Patterns
 
 ```maxscript
--- PBR setup with Physical Material
+-- PBR setup with Physical Material: color sRGB, data raw, normals through Normal_Bump.
+-- The MCP's create_material_from_textures builds this for every renderer it supports.
+fn dataTex path = Bitmaptexture bitmap:(openBitmap path gamma:1.0)   -- Gamma color mode
 fn createPBRMaterial albedoFile roughFile normalFile metalFile = (
     m = PhysicalMaterial()
     if albedoFile != undefined do m.base_color_map = bitmaptexture filename:albedoFile
-    if roughFile != undefined do m.roughness_map = bitmaptexture filename:roughFile
+    if roughFile != undefined do m.roughness_map = dataTex roughFile
     if normalFile != undefined do (
-        m.bump_map = bitmaptexture filename:normalFile
+        local nb = Normal_Bump()
+        nb.normal_map = dataTex normalFile
+        m.bump_map = nb
         m.bump_map_amt = 1.0
     )
-    if metalFile != undefined do m.metalness_map = bitmaptexture filename:metalFile
+    if metalFile != undefined do m.metalness_map = dataTex metalFile
     m
 )
 
@@ -493,13 +571,10 @@ polyObj = $MyPoly
 for f = 1 to polyop.getNumFaces polyObj do
     polyop.setFaceMatID polyObj f (if f <= 10 then 1 else 2)
 
--- Batch set bitmap gamma
-for m in sceneMaterials do (
-    for i = 1 to (getNumSubTexmaps m) do (
-        t = getSubTexmap m i
-        if classof t == BitmapTexture do t.bitmap = openBitmap t.filename gamma:2.2
-    )
-)
+-- Reload a data texture raw. Never force one gamma onto every bitmap in a scene:
+-- gamma 2.2 is right for color maps only.
+t = $Box001.material.roughness_map
+if classof t == BitmapTexture do t.bitmap = openBitmap t.filename gamma:1.0
 
 -- Copy material from one object to another (instance)
 $Box002.material = $Box001.material
