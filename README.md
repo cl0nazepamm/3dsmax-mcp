@@ -9,7 +9,7 @@
 
 This is the unofficial 3ds Max MCP server and plugin. [Model Context Protocol](https://modelcontextprotocol.io).
 
-**Current release: 2.0.1** — see [CHANGELOG.md](docs/CHANGELOG.md).
+**Current release: 2.1.0** — see [CHANGELOG.md](docs/CHANGELOG.md).
 
 ## Features
 
@@ -23,7 +23,7 @@ This is the unofficial 3ds Max MCP server and plugin. [Model Context Protocol](h
 
 ## Quick start
 
-1. Run `3dsmax-mcp-2.0.1-Setup.exe`, select your clients and install.
+1. Run `3dsmax-mcp-2.1.0-Setup.exe`, select your clients and install.
 2. Open 3ds Max and restart your AI client.
 
 The installer includes Python and it's dependencies.
@@ -41,7 +41,7 @@ The installer includes Python and it's dependencies.
 | **Scene & Hierarchy** | Microsecond `sdk` collections (`nodes`, `selection`, `layers`, `groups`, `selection_sets`), transforms, instancing, delta queries |
 | **Modeling & QA** | Editable Poly `mesh_edit` with cage hash guards, parametric `curve_model` & `loft_mesh`, `boolean_operation`, `geometry_qa`, `contact_check` |
 | **Materials & Shading** | Material graph inspection & rewiring, `OpenPBR` / `Physical` / renderer-native materials, procedural **OSL** shader authoring & compilation, texture-to-material builders |
-| **Lighting & Rendering** | Unified `render_setup` across **V-Ray**, **Corona**, **Octane**, **FStorm**, **ART**, and **Scanline** (lights, sun/sky, cameras, quality presets, renders) |
+| **Lighting & Rendering** | Unified `render_setup` with SI light units & EV100 camera exposure across **V-Ray**, **Corona**, **Octane** (+ Standalone bridge), **Arnold**, **FStorm**, **ART**, and **Scanline** |
 | **Animation & Rigging** | `with sdk.animate():` / `with sdk.at(frame):`, track & controller resolver, `keyframe_tracks`, `wire_params`, multi-frame motion strips |
 | **Agent Viewport** | Dedicated floating viewport for framing, shading toggles, visual targeting, and multi-angle captures without disturbing your working view |
 | **Plugins & Simulation** | **tyFlow** (graphs, patches, C# `tyflow_script` compile/run loop, PhysX, particles), **Data Channel**, **MCG**, **Forest Pack**, **RailClone**, **Chaos Cosmos**, **Pulze** |
