@@ -2,6 +2,23 @@
 
 All notable changes to this project are documented here.
 
+## [Unreleased]
+
+### Changed
+
+- **`sdk.smart_import` imports an asset with its materials.** It takes a file or a folder (`path`, was `folder`), and gives every material slot the importer made a `material_class` material (OpenPBR by default; Physical, Arnold, Redshift, V-Ray, Corona, FStorm and Octane too, or `"keep"`). Each slot is built from its own texture set: the maps it references, plus the maps of that set the format dropped (metalness, roughness or a packed ORM, normal, bump, opacity); else a set its name matches; else the file's own match. A camera's body, lens and strap each get their own maps, and Multi/Sub-Object slots stay in place.
+  - `grid_spacing` is optional and off by default (`None` keeps the files' positions).
+  - `bindings={"*_lens": "glass", "Body*": "<set>"}` routes slots by name. `dry_run=True` lists each file's importer and texture sets. The report gives every slot's decision, reason and the live `Material` now in it.
+  - `.gltf`/`.glb` import with Khronos' `KHRglTFImporter` and keep the materials it builds.
+  - A file is skipped when nodes imported from it (user property `mx_import_source`) are in the scene, not when an object shares its name.
+  - Data maps load raw; colour maps follow 3ds Max's input colour rules. AO is not multiplied into the base colour, and a Megascans Specular (F0) map beside roughness or metalness is left out. Glass slots are transmissive. Height maps are wired only with `displacement=True`.
+- **Variant meshes share their maps.** `Grass_VarA_LOD0`, `Grass_VarB_LOD0` and `Grass_VarC_LOD0` all take the `Grass` set; before, only the first did and the rest came out untextured.
+
+### Fixed
+
+- A mesh named after its folder (`cassette_player/cassette_player_2k.fbx`) is no longer read as a Megascans bundle whose id is the folder's last word.
+- Arnold's auto-generated `.tx` caches next to the images are no longer scanned as textures.
+
 ## [2.1.0] — 2026-12-11
 
 ### Added

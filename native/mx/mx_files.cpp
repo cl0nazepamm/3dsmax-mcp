@@ -15,17 +15,27 @@ MX_RESULT_TYPE(FileInfoResult, "dict | list[dict]")
 MX_RESULT_TYPE(MaxFileHitField, "str | int | list[str]")
 
 #include <nanobind/stl/filesystem.h>
+#include <nanobind/stl/map.h>
 #include <nanobind/stl/variant.h>
 
+#include <cstdio>
 #include <cwctype>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <set>
 #include <unordered_set>
 #include <variant>
 
+#include <AssetEnumCallback.h>
+#include <AssetManagement/AssetUser.h>
+#include <maxscript/foundation/colors.h>
 #include <nametab.h>
 #include <notify.h>
+#if MAX_SDK_VERSION >= 2024
+#include <ColorManagement/IColorPipelineMgr.h>
+#include <ColorManagement/IModeSettings.h>
+#endif
 
 namespace mx {
 inline namespace MX_ABI_TAG {
@@ -577,10 +587,10 @@ static std::vector<Node> MergeFile(const fs::path& path, const std::optional<Nam
     return MergeNodes(file, wanted, duplicateAction, materialAction);
 }
 
-// Import with the importer's defaults; a failed import removes what it added.
-static std::vector<Node> ImportNodes(const fs::path& file) {
+// Import with the importer's defaults (or with `importer`); a failed import removes what it added.
+static std::vector<Node> ImportNodes(const fs::path& file, Class_ID* importer = nullptr) {
     const auto before = Handles();
-    const BOOL imported = GetCOREInterface()->ImportFromFile(file.c_str(), TRUE);
+    const BOOL imported = GetCOREInterface()->ImportFromFile(file.c_str(), TRUE, importer);
     std::vector<Node> added = NewNodes(before);
     if (!imported) {
         DeleteNodes(added);
@@ -784,6 +794,20 @@ struct TextureGroup {
     void Merge(const TextureGroup& other) {
         for (const auto& [channel, path] : other.channels) Add(channel, path);
     }
+    const fs::path* Find(const std::string& channel) const {
+        for (const auto& [existing, path] : channels)
+            if (existing == channel) return &path;
+        return nullptr;
+    }
+    // Sets a channel's map, replacing the one it had.
+    void Put(const std::string& channel, const fs::path& texture) {
+        for (auto& [existing, path] : channels)
+            if (existing == channel) {
+                path = texture;
+                return;
+            }
+        channels.emplace_back(channel, texture);
+    }
 };
 
 // ── Pairing meshes with textures ─────────────────────────────────
@@ -846,7 +870,12 @@ static bool HasTextureFolder(const fs::path& folder) {
 
 static std::optional<std::wstring> SharedAssetId(const fs::path& mesh) {
     if (auto id = LodAssetId(mesh.stem().wstring())) return id;
+    const std::wstring stem = JoinW(Tokens(mesh.stem().wstring()), L"_");
     for (const fs::path& parent : {mesh.parent_path(), mesh.parent_path().parent_path()}) {
+        // A mesh named after its folder ("cassette_player/cassette_player_2k.fbx") names the
+        // asset itself: the folder's last word is part of that name, not a bundle id.
+        const std::wstring folder = JoinW(Tokens(parent.filename().wstring()), L"_");
+        if (!folder.empty() && (stem == folder || StartsWith(stem, folder + L"_"))) continue;
         const std::optional<std::wstring> id = FolderAssetId(parent.filename().wstring());
         if (id && HasTextureFolder(parent)) return id;
     }
@@ -944,22 +973,25 @@ static std::vector<std::optional<TextureGroup>> MatchTextures(const std::vector<
         }
         return *groups[m];
     };
+    // Meshes tied for the longest key all take the texture: "Grass_VarA_LOD0", "Grass_VarB_LOD0"
+    // and "Grass_VarC_LOD0" share the "Grass" maps.
     for (size_t t = 0; t < textures.size(); ++t) {
         if (!detected[t]) continue;
-        std::optional<size_t> strict, fuzzy;
+        std::vector<size_t> strict, fuzzy;
         size_t strictLength = 0, fuzzyLength = 0;
-        for (size_t m = 0; m < meshes.size(); ++m) {
-            if (StrictMatch(keys[m], detected[t]->key)) {
-                if (keys[m].size() > strictLength) {
-                    strict = m;
-                    strictLength = keys[m].size();
-                }
-            } else if (FuzzyMatch(keys[m], detected[t]->key) && keys[m].size() > fuzzyLength) {
-                fuzzy = m;
-                fuzzyLength = keys[m].size();
+        auto consider = [&](std::vector<size_t>& best, size_t& length, size_t m) {
+            if (keys[m].size() > length) {
+                best.assign(1, m);
+                length = keys[m].size();
+            } else if (keys[m].size() == length) {
+                best.push_back(m);
             }
+        };
+        for (size_t m = 0; m < meshes.size(); ++m) {
+            if (StrictMatch(keys[m], detected[t]->key)) consider(strict, strictLength, m);
+            else if (FuzzyMatch(keys[m], detected[t]->key)) consider(fuzzy, fuzzyLength, m);
         }
-        if (const std::optional<size_t> mesh = strict ? strict : fuzzy) groupOf(*mesh).Add(detected[t]->channel, textures[t]);
+        for (size_t m : strict.empty() ? fuzzy : strict) groupOf(m).Add(detected[t]->channel, textures[t]);
     }
     for (auto& [m, group] : ColocatedGroups(meshes, textures, detected)) {
         if (groups[m]) groups[m]->Merge(group);
@@ -979,12 +1011,20 @@ static std::vector<std::optional<TextureGroup>> MatchTextures(const std::vector<
 }
 
 // ── smart_import ─────────────────────────────────────────────────
+// Imports asset files and gives every material slot the importer authored a
+// material of the requested class, built from the texture set that slot
+// belongs to. An asset carries several sets (a camera's body, lens and strap;
+// a clock and its glass), so a slot is bound by the files it references, then
+// by its name, and only when no slot of the file references or names a set by
+// the file's own match. Each decision comes back with its reason and the
+// Material now in the slot, so a script can check it and change it.
 
 static const Extensions kMeshExtensions = {
     L".max", L".fbx", L".obj", L".3ds", L".dae", L".dwg", L".dxf", L".stl", L".ply", L".abc", L".usd",
     L".usda", L".usdc", L".usdz", L".glb", L".gltf", L".skp", L".ifc", L".step", L".stp", L".iges", L".igs",
 };
 static const Extensions kUsdExtensions = {L".usd", L".usda", L".usdc", L".usdz"};
+static const Extensions kGltfExtensions = {L".gltf", L".glb"};
 static const Extensions kImageExtensions = {
     L".png", L".jpg", L".jpeg", L".tif", L".tiff", L".exr", L".tga", L".hdr", L".bmp", L".dds", L".tx",
 };
@@ -1018,14 +1058,6 @@ static bool MatchesAny(const std::wstring& name, const std::vector<std::wstring>
     return std::any_of(patterns.begin(), patterns.end(), [&](const std::wstring& p) { return Glob(name, p); });
 }
 
-static bool SceneHasNamePrefix(const std::wstring& prefix) {
-    for (INode* node : AllNodes()) {
-        const MCHAR* name = node->GetName();
-        if (wcslen(name) >= prefix.size() && _wcsnicmp(name, prefix.c_str(), prefix.size()) == 0) return true;
-    }
-    return false;
-}
-
 // Moves the new top-level nodes so their pivots' average lands on (x, y).
 static void PlaceOnGrid(const std::vector<Node>& nodes, double x, double y) {
     std::vector<INode*> roots;
@@ -1053,10 +1085,9 @@ static nb::dict AssetEntry(const fs::path& file, const std::string& reason) {
     return entry;
 }
 
-static nb::dict Textures(const std::optional<TextureGroup>& group) {
+static nb::dict MapsDict(const TextureGroup& group) {
     nb::dict out;
-    if (group)
-        for (const auto& [channel, path] : group->channels) out[channel.c_str()] = PathText(path);
+    for (const auto& [channel, path] : group.channels) out[channel.c_str()] = PathText(path);
     return out;
 }
 
@@ -1084,75 +1115,1556 @@ static std::vector<fs::path> MeshFiles(const fs::path& root, bool recursive, boo
     return meshes;
 }
 
-static nb::dict SmartImport(const fs::path& folder, const std::optional<fs::path>& textureFolder, bool recursive,
-                            double gridSpacing, const std::string& lodFilter, const std::string& namePattern,
-                            const std::string& excludePattern) {
+// ── Import source ────────────────────────────────────────────────
+// A user property ties imported nodes to their file: a file whose nodes are in
+// the scene is skipped, whatever they are named now.
+
+static const MCHAR* const kSourceProp = _M("mx_import_source");
+
+static std::wstring SourceKey(const std::wstring& path) {
+    std::wstring key = LowerW(fs::path(path).lexically_normal().wstring());
+    std::replace(key.begin(), key.end(), L'\\', L'/');
+    return key;
+}
+
+static size_t NodesFrom(const fs::path& file) {
+    const std::wstring wanted = SourceKey(file.wstring());
+    size_t count = 0;
+    for (INode* node : AllNodes()) {
+        MSTR value;
+        if (node->GetUserPropString(kSourceProp, value) && SourceKey(value.data()) == wanted) ++count;
+    }
+    return count;
+}
+
+static void TagSource(const std::vector<Node>& nodes, const fs::path& file) {
+    const std::wstring path = file.wstring();
+    for (const Node& n : nodes)
+        if (INode* node = HandlerHelpers::FindNodeByHandle(n.handle); InScene(node))
+            node->SetUserPropString(kSourceProp, path.c_str());
+}
+
+// Khronos's own glTF importer. 3ds Max 2027 also has Autodesk's build of it
+// (KHRglTFImporterImporterPlugin), which authors glTFMaterial; which of the two a
+// plain import picks depends on the order they loaded in.
+static const char* const kGltfImporter = "KHRglTFImporter";
+
+enum class AssetKind { Scene, Usd, Gltf, Other };
+
+static AssetKind KindOf(const fs::path& file) {
+    if (Extension(file) == L".max") return AssetKind::Scene;
+    if (HasExtension(file, kUsdExtensions)) return AssetKind::Usd;
+    if (HasExtension(file, kGltfExtensions)) return AssetKind::Gltf;
+    return AssetKind::Other;
+}
+
+// ── What the importer authored ───────────────────────────────────
+
+struct SlotUse {
+    INode* node = nullptr;
+    int sub = -1;  // a Multi/Sub-Object entry; -1 for the node's own material
+};
+
+struct AuthoredSlot {
+    Mtl* mtl = nullptr;
+    std::string name;
+    std::string cls;
+    bool multi = false;
+    std::vector<std::wstring> files;  // as the material references them
+    std::optional<Color> base;
+    std::optional<float> roughness, metalness;
+    std::vector<SlotUse> uses;
+};
+
+// The image files under a material, through its maps and theirs.
+class ImageFiles : public AssetEnumCallback {
+public:
+    std::vector<std::wstring> files;
+    void RecordAsset(const MaxSDK::AssetManagement::AssetUser& asset) override {
+        if (files.size() >= 64) return;
+        try {
+            if (asset.GetType() != MaxSDK::AssetManagement::kBitmapAsset) return;
+            MSTR full;
+            std::wstring path = asset.GetFullFilePath(full) && full.Length() ? full.data() : asset.GetFileName().data();
+            if (path.empty()) return;
+            const std::wstring key = SourceKey(path);
+            if (std::none_of(files.begin(), files.end(), [&](const std::wstring& f) { return SourceKey(f) == key; }))
+                files.push_back(path);
+        } catch (...) {
+        }
+    }
+};
+
+static std::vector<std::wstring> MaterialFiles(Mtl* mtl) {
+    // With FILE_ENUM_CHECK_AWORK1 a map two slots share is listed once; the flags are cleared again after.
+    ImageFiles collector;
+    ClearAFlagInHierarchy(mtl, A_WORK1);
+    try {
+        mtl->EnumAuxFiles(collector, FILE_ENUM_ALL | FILE_ENUM_CHECK_AWORK1);
+    } catch (...) {
+    }
+    ClearAFlagInHierarchy(mtl, A_WORK1);
+    return collector.files;
+}
+
+// Its base colour, roughness and metalness, whatever the class calls them.
+static void ReadConstants(Mtl* mtl, AuthoredSlot& slot) {
+    ScopedMaxScriptEvaluationContext context;
+    MAXScript_TLS* _tls = context.Get_TLS();
+    two_value_locals(wrapper, result);
+    try {
+        vl.wrapper = MAXClass::make_wrapper_for(mtl);
+    } catch (...) {
+        return;
+    }
+    // A class without the property throws; the frames are put back after each miss.
+    auto get = [&](const wchar_t* name) -> Value* {
+        try {
+            ScopedSaveCurrentFrames frames(_tls);
+            vl.result = vl.wrapper->_get_property(Name::intern(name));
+        } catch (...) {
+            vl.result = nullptr;
+        }
+        return vl.result;
+    };
+    auto number = [](Value* v) { return v && (is_float(v) || is_double(v) || is_integer(v)); };
+    for (const wchar_t* name : {L"base_color", L"baseColor", L"basecolor", L"diffuse", L"diffuse_color", L"color"}) {
+        Value* v = get(name);
+        if (v && is_color(v)) {
+            const AColor c = v->to_acolor();
+            slot.base = Color(c.r, c.g, c.b);
+            break;
+        }
+    }
+    for (const wchar_t* name : {L"specular_roughness", L"roughness", L"baseRoughness", L"refl_roughness"}) {
+        Value* v = get(name);
+        if (number(v)) {
+            slot.roughness = v->to_float();
+            break;
+        }
+    }
+    // PhysicalMaterial's roughness_inv and Corona's roughnessMode 1 make the number a glossiness.
+    if (slot.roughness) {
+        Value* mode = get(L"roughnessMode");
+        if (get(L"roughness_inv") == &true_value || (number(mode) && mode->to_int() == 1))
+            slot.roughness = 1.0f - *slot.roughness;
+    }
+    for (const wchar_t* name : {L"base_metalness", L"metalness", L"reflection_metalness", L"metallic"}) {
+        Value* v = get(name);
+        if (number(v)) {
+            slot.metalness = v->to_float();
+            break;
+        }
+    }
+}
+
+static AuthoredSlot Describe(Mtl* mtl) {
+    AuthoredSlot slot;
+    slot.mtl = mtl;
+    slot.name = WideToUtf8(mtl->GetName().data());
+    slot.cls = HandlerHelpers::MaxScriptVisibleClassName(mtl);
+    slot.multi = mtl->IsMultiMtl() != 0;
+    if (!slot.multi) {
+        slot.files = MaterialFiles(mtl);
+        ReadConstants(mtl, slot);
+    }
+    return slot;
+}
+
+// Geometry that renders and has no material; bones and helpers do not count.
+static bool IsBareGeometry(INode* node) {
+    if (!node->Renderable() || node->GetBoneNodeOnOff()) return false;
+    if (Object* base = BaseObject(node); base && base->ClassID() == BONE_OBJ_CLASSID) return false;
+    const ObjectState os = node->EvalWorldState(Now());
+    return os.obj && os.obj->SuperClassID() == GEOMOBJECT_CLASS_ID;
+}
+
+// Every distinct material the new nodes use, sub-materials of a Multi/Sub-Object
+// one by one, with where each sits.
+static void CollectSlots(const std::vector<Node>& nodes, std::vector<AuthoredSlot>& slots, std::vector<INode*>& bare) {
+    auto add = [&](Mtl* mtl, INode* node, int sub) {
+        auto it = std::find_if(slots.begin(), slots.end(), [&](const AuthoredSlot& s) { return s.mtl == mtl; });
+        if (it == slots.end()) {
+            slots.push_back(Describe(mtl));
+            it = slots.end() - 1;
+        }
+        it->uses.push_back({node, sub});
+    };
+    for (const Node& n : nodes) {
+        INode* node = HandlerHelpers::FindNodeByHandle(n.handle);
+        if (!InScene(node)) continue;
+        Mtl* mtl = node->GetMtl();
+        if (!mtl) {
+            if (IsBareGeometry(node)) bare.push_back(node);
+        } else if (mtl->IsMultiMtl()) {
+            for (int i = 0; i < mtl->NumSubMtls(); ++i)
+                if (Mtl* sub = mtl->GetSubMtl(i)) add(sub, node, i);
+        } else {
+            add(mtl, node, -1);
+        }
+    }
+}
+
+// ── Texture sets ─────────────────────────────────────────────────
+
+using TextureSets = std::map<std::wstring, TextureGroup>;
+
+// Sets by exact key: "Camera_01_body_diff_2k" and "Camera_01_lens_body_diff_2k" are two.
+static TextureSets SetsOf(const std::vector<fs::path>& textures) {
+    TextureSets sets;
+    for (const fs::path& texture : textures) {
+        const std::optional<TextureChannel> found = DetectChannel(texture);
+        if (!found) continue;
+        TextureGroup& group = sets[found->key];
+        group.name = found->key;
+        group.Add(found->channel, texture);
+    }
+    return sets;
+}
+
+static std::wstring NameKey(const std::string& name) { return JoinW(Tokens(Utf8ToWide(name)), L"_"); }
+
+// A mesh's key without resolution and LOD tokens: "Camera_01_2k" -> "camera_01".
+static std::wstring AssetKey(const fs::path& mesh) {
+    if (auto id = SharedAssetId(mesh)) return *id;
+    std::vector<std::wstring> tokens = Tokens(mesh.stem().wstring());
+    EraseIf(tokens, [](const std::wstring& t) {
+        return IsAnyOf(t, {L"1k", L"2k", L"4k", L"8k", L"16k", L"lod0", L"lod1", L"lod2", L"lod3"});
+    });
+    return JoinW(tokens, L"_");
+}
+
+// A file a material references: as it is, beside the mesh, else a texture of the same
+// name in reach (FBX files keep the author's absolute paths).
+static std::optional<fs::path> ResolveReference(const std::wstring& text, const fs::path& mesh,
+                                                const std::vector<fs::path>& scope) {
+    std::error_code ec;
+    fs::path path(text);
+    if (path.is_relative()) path = mesh.parent_path() / path;
+    if (fs::is_regular_file(path, ec)) return Absolute(path);
+    const std::wstring name = LowerW(fs::path(text).filename().wstring());
+    for (const fs::path& texture : scope)
+        if (LowerW(texture.filename().wstring()) == name) return texture;
+    return std::nullopt;
+}
+
+// ── Binding decisions ────────────────────────────────────────────
+
+enum class Bind { Referenced, Set, FileSet, Glass, Constant, Authored };
+
+static const char* BindName(Bind bind) {
+    switch (bind) {
+    case Bind::Referenced: return "referenced";
+    case Bind::Set: return "set";
+    case Bind::FileSet: return "file_set";
+    case Bind::Glass: return "glass";
+    case Bind::Constant: return "constant";
+    case Bind::Authored: return "authored";
+    }
+    return "?";
+}
+
+struct Decision {
+    const AuthoredSlot* slot = nullptr;  // none: nodes that had no material
+    std::vector<SlotUse> uses;
+    Bind bind = Bind::Constant;
+    std::optional<std::wstring> set;
+    TextureGroup maps;
+    bool glass = false;
+    std::vector<fs::path> referenced;
+    std::string reason;
+};
+
+struct AssetPlan {
+    fs::path file;
+    AssetKind kind = AssetKind::Other;
+    std::vector<fs::path> scope;  // the textures its slots may bind to
+    bool localScope = false;      // the asset's own folder, not every texture scanned
+    TextureSets sets;
+    std::optional<TextureGroup> fileSet;
+};
+
+// Channels a material may lack while referencing the rest of its set: FBX and OBJ have
+// no standard metalness slot, and their importers drop opacity, height, emission and
+// often roughness and normal. Base colour is never filled.
+static const char* const kFillChannels[] = {"roughness", "metallic", "normal", "opacity", "displacement", "emission"};
+// The maps a glass slot keeps; the rest of a set would make it opaque.
+static const char* const kGlassChannels[] = {"roughness", "glossiness", "normal", "bump"};
+
+// Glass by name; a lens only as the last word ("Camera_01_lens", not "Camera_01_lens_body").
+static bool IsGlassName(const std::string& name) {
+    const std::vector<std::wstring> tokens = Tokens(Utf8ToWide(name));
+    for (const std::wstring& token : tokens)
+        if (IsAnyOf(token, {L"glass", L"glas", L"windshield", L"windscreen"})) return true;
+    return !tokens.empty() && IsAnyOf(tokens.back(), {L"lens", L"lenses"});
+}
+
+static bool IsOpenPbrClass(const std::string& cls) {
+    const std::string lower = Lower(cls);
+    return lower == "openpbr_material" || lower == "openpbrmaterial" || lower == "openpbr_mtl";
+}
+
+static TextureGroup GlassMaps(const TextureGroup& maps) {
+    TextureGroup kept{maps.name, {}};
+    for (const auto& [channel, path] : maps.channels)
+        if (std::any_of(std::begin(kGlassChannels), std::end(kGlassChannels), [&](const char* c) { return channel == c; }))
+            kept.channels.emplace_back(channel, path);
+    return kept;
+}
+
+// The longest glob in bindings that matches the material's name.
+static std::optional<std::string> BindingFor(const std::string& name, const std::map<std::string, std::string>& bindings) {
+    std::optional<std::string> found;
+    size_t length = 0;
+    for (const auto& [pattern, value] : bindings) {
+        if (!Glob(Utf8ToWide(name), Utf8ToWide(pattern)) || (found && pattern.size() <= length)) continue;
+        found = value;
+        length = pattern.size();
+    }
+    return found;
+}
+
+static std::string KeyText(const std::wstring& key) { return Text(key); }
+
+static std::vector<Decision> Decide(const AssetPlan& plan, const std::vector<AuthoredSlot>& slots,
+                                    const std::vector<INode*>& bare, const std::string& targetClass, bool keepAll,
+                                    const std::map<std::string, std::string>& bindings,
+                                    std::vector<std::string>& warnings) {
+    std::vector<Decision> decisions;
+    const bool targetIsOpenPbr = IsOpenPbrClass(targetClass);
+    auto make = [&](const AuthoredSlot& slot, Bind bind, std::string reason) {
+        Decision d;
+        d.slot = &slot;
+        d.uses = slot.uses;
+        d.bind = bind;
+        d.reason = std::move(reason);
+        return d;
+    };
+    if (keepAll || plan.kind != AssetKind::Other) {
+        const std::string reason = keepAll ? "material_class='keep'"
+                                 : plan.kind == AssetKind::Scene ? "a merged .max keeps its own materials"
+                                 : plan.kind == AssetKind::Gltf  ? "glTF carries complete PBR materials; the importer built them"
+                                                                 : "USD keeps the materials it carries";
+        for (const AuthoredSlot& slot : slots) decisions.push_back(make(slot, Bind::Authored, reason));
+        return decisions;
+    }
+
+    // A set that lacks a base colour takes the one variant of it that has one: "tape" + "tape_orangeblue".
+    auto variantBase = [&](const std::string& name, const std::wstring& key, TextureGroup& maps) -> std::string {
+        if (maps.Find("diffuse")) return "";
+        std::vector<std::wstring> variants;
+        for (const auto& [other, group] : plan.sets)
+            if (StartsWith(other, key + L"_") && group.Find("diffuse")) variants.push_back(other);
+        if (variants.empty()) return "";
+        maps.Put("diffuse", *plan.sets.at(variants.front()).Find("diffuse"));
+        if (variants.size() > 1) {
+            std::vector<std::string> names;
+            for (const std::wstring& v : variants) names.push_back(KeyText(v));
+            warnings.push_back(name + ": set '" + KeyText(key) + "' has no base colour; took the one of '" +
+                               names.front() + "' (of " + Join(names) + "); bindings can pick another");
+        }
+        return "; base colour from variant set '" + KeyText(variants.front()) + "'";
+    };
+
+    bool anyReferences = false;
+    std::vector<const AuthoredSlot*> pending;
+    for (const AuthoredSlot& slot : slots) {
+        if (slot.multi) {
+            decisions.push_back(make(slot, Bind::Authored, "a Multi/Sub-Object inside a Multi/Sub-Object is left as it is"));
+            warnings.push_back(slot.name + ": a nested Multi/Sub-Object was left as authored");
+            continue;
+        }
+        TextureGroup refs;
+        std::vector<fs::path> referenced;
+        std::map<std::wstring, int> keyVotes;
+        std::vector<std::string> missing;
+        for (const std::wstring& text : slot.files) {
+            const std::optional<fs::path> resolved = ResolveReference(text, plan.file, plan.scope);
+            if (!resolved) {
+                missing.push_back(Text(fs::path(text).filename().wstring()));
+                continue;
+            }
+            referenced.push_back(*resolved);
+            if (const std::optional<TextureChannel> found = DetectChannel(*resolved)) {
+                ++keyVotes[found->key];
+                if (!refs.Find(found->channel)) refs.Put(found->channel, *resolved);
+            }
+        }
+        std::optional<std::wstring> key;
+        int votes = 0;
+        for (const auto& [k, n] : keyVotes)
+            if (n > votes) {
+                key = k;
+                votes = n;
+            }
+        if (!missing.empty())
+            warnings.push_back(slot.name + ": references " + std::to_string(missing.size()) +
+                               " image file(s) found nowhere (" + Join(missing, 3) + ")");
+        if (!refs.channels.empty()) anyReferences = true;
+        const bool glass = IsGlassName(slot.name);
+
+        if (const std::optional<std::string> value = BindingFor(slot.name, bindings)) {
+            const std::wstring setKey = NameKey(*value);
+            const std::string word = Lower(Trim(*value));
+            Decision d;
+            if (word == "keep") {
+                d = make(slot, Bind::Authored, "bindings: keep");
+            } else if (word == "constant") {
+                d = make(slot, Bind::Constant, "bindings: constant");
+            } else if (word == "glass") {
+                d = make(slot, Bind::Glass, "bindings: glass");
+                d.glass = true;
+                d.maps = GlassMaps(refs);
+                d.set = key;
+            } else if (plan.sets.count(setKey)) {
+                d = make(slot, Bind::Set, "bindings: texture set '" + KeyText(setKey) + "'");
+                d.set = setKey;
+                d.maps = plan.sets.at(setKey);
+            } else {
+                std::vector<std::string> keys;
+                for (const auto& [k, g] : plan.sets) keys.push_back(KeyText(k));
+                warnings.push_back("bindings: '" + *value + "' for '" + slot.name +
+                                   "' is not keep, glass, constant or a texture set of this file (" +
+                                   (keys.empty() ? std::string("it has none") : Join(keys)) + "); decided as usual");
+            }
+            if (d.slot) {
+                d.referenced = referenced;
+                decisions.push_back(std::move(d));
+                continue;
+            }
+        }
+
+        if (!refs.channels.empty()) {
+            std::vector<std::string> own;
+            for (const auto& [channel, path] : refs.channels) own.push_back(channel);
+            if (glass) {
+                Decision d = make(slot, Bind::Glass, "");
+                d.glass = true;
+                d.maps = GlassMaps(refs);
+                d.set = key;
+                d.referenced = referenced;
+                std::vector<std::string> kept;
+                for (const auto& [channel, path] : d.maps.channels) kept.push_back(channel);
+                d.reason = "named glass: transmissive, with its own " +
+                           (kept.empty() ? std::string("no") : Join(kept)) + " maps";
+                decisions.push_back(std::move(d));
+                continue;
+            }
+            std::vector<std::string> filled;
+            // A referenced file outside the scanned folders has no set to fill from.
+            const auto set = key ? plan.sets.find(*key) : plan.sets.end();
+            if (set != plan.sets.end()) {
+                const TextureGroup& group = set->second;
+                auto fill = [&](const std::string& c) {
+                    refs.Put(c, *group.Find(c));
+                    filled.push_back(c);
+                };
+                // A packed ORM first, when the slot has no roughness or metalness of its own.
+                if (!refs.Find("orm") && !refs.Find("roughness") && !refs.Find("metallic") && !refs.Find("glossiness") &&
+                    group.Find("orm"))
+                    fill("orm");
+                for (const char* channel : kFillChannels) {
+                    const std::string c = channel;
+                    if (refs.Find(c) || !group.Find(c)) continue;
+                    if ((c == "roughness" || c == "metallic") && refs.Find("orm")) continue;
+                    if (c == "roughness" && refs.Find("glossiness")) continue;
+                    fill(c);
+                }
+                if (!refs.Find("roughness") && !refs.Find("glossiness") && !refs.Find("orm") && group.Find("glossiness"))
+                    fill("glossiness");
+                if (!refs.Find("bump") && group.Find("bump")) fill("bump");
+            }
+            Decision d = make(slot, Bind::Referenced, "its own maps (" + Join(own) + ")" +
+                                                          (key ? " of set '" + KeyText(*key) + "'" : std::string()));
+            if (!filled.empty()) d.reason += "; " + Join(filled) + " added from that set (not carried by the file format)";
+            d.set = key;
+            refs.name = key ? *key : std::wstring();
+            d.maps = refs;
+            d.referenced = referenced;
+            decisions.push_back(std::move(d));
+            continue;
+        }
+        if (glass) {
+            Decision d = make(slot, Bind::Glass, "named glass: transmissive");
+            d.glass = true;
+            decisions.push_back(std::move(d));
+            continue;
+        }
+        const std::wstring nameKey = NameKey(slot.name);
+        if (!nameKey.empty() && plan.sets.count(nameKey)) {
+            Decision d = make(slot, Bind::Set, "");
+            d.set = nameKey;
+            d.maps = plan.sets.at(nameKey);
+            d.reason = "its name matches texture set '" + KeyText(nameKey) + "'" + variantBase(slot.name, nameKey, d.maps);
+            decisions.push_back(std::move(d));
+            continue;
+        }
+        pending.push_back(&slot);
+    }
+
+    // A name that only shares a prefix with a set counts when nothing in the file references
+    // maps: otherwise "Camera_01_lens" would take "camera_01_lens_body", its sibling's set.
+    std::vector<const AuthoredSlot*> unbound;
+    for (const AuthoredSlot* slot : pending) {
+        const std::wstring nameKey = NameKey(slot->name);
+        std::vector<std::wstring> candidates;
+        for (const auto& [k, g] : plan.sets) {
+            const bool claimed = std::any_of(decisions.begin(), decisions.end(), [&](const Decision& d) { return d.set == k; });
+            if (!claimed && StrictMatch(nameKey, k)) candidates.push_back(k);
+        }
+        if (anyReferences || candidates.size() != 1) {
+            unbound.push_back(slot);
+            continue;
+        }
+        Decision d = make(*slot, Bind::Set, "");
+        d.set = candidates.front();
+        d.maps = plan.sets.at(candidates.front());
+        d.reason = "its name and texture set '" + KeyText(candidates.front()) + "' share a prefix" +
+                   variantBase(slot->name, candidates.front(), d.maps);
+        decisions.push_back(std::move(d));
+    }
+
+    const bool textured = std::any_of(decisions.begin(), decisions.end(), [](const Decision& d) {
+        return d.bind == Bind::Referenced || d.bind == Bind::Set || d.bind == Bind::FileSet;
+    });
+    if (!unbound.empty() && plan.fileSet && !textured) {
+        for (const AuthoredSlot* slot : unbound) {
+            Decision d = make(*slot, Bind::FileSet, "the file's own match '" + KeyText(plan.fileSet->name) +
+                                                        "': no slot of the file references or names a texture set");
+            d.set = plan.fileSet->name;
+            d.maps = *plan.fileSet;
+            decisions.push_back(std::move(d));
+        }
+        if (unbound.size() > 1)
+            warnings.push_back(std::to_string(unbound.size()) + " slots took the file's one set '" +
+                               KeyText(plan.fileSet->name) + "': check they are one material (bindings can route them)");
+    } else {
+        for (const AuthoredSlot* slot : unbound) {
+            const bool already = _stricmp(slot->cls.c_str(), targetClass.c_str()) == 0 ||
+                                 (targetIsOpenPbr && IsOpenPbrClass(slot->cls));
+            decisions.push_back(already ? make(*slot, Bind::Authored, "no texture set fits; already " + slot->cls)
+                                        : make(*slot, Bind::Constant, "no texture set fits: its colour, roughness and "
+                                                                      "metalness carried over"));
+        }
+    }
+
+    if (!bare.empty() && plan.fileSet) {
+        Decision d;
+        for (INode* node : bare) d.uses.push_back({node, -1});
+        d.bind = Bind::FileSet;
+        d.set = plan.fileSet->name;
+        d.maps = *plan.fileSet;
+        d.reason = "nodes without a material took the file's own match '" + KeyText(plan.fileSet->name) + "'";
+        decisions.push_back(std::move(d));
+    } else if (!bare.empty()) {
+        warnings.push_back(std::to_string(bare.size()) + " imported object(s) have no material and no texture set matched");
+    }
+    return decisions;
+}
+
+// ── Building materials ───────────────────────────────────────────
+
+enum class Renderer { Keep, OpenPbr, Physical, Arnold, Redshift, VRay, Corona, FStorm, FStormPbr, OctaneStd, OctanePbr, OctaneUniversal };
+
+struct RendererSpec {
+    Renderer id;
+    const char* label;
+    std::vector<const char*> classes;  // the first this 3ds Max has is built
+};
+
+static Renderer RendererOf(const std::string& materialClass) {
+    const std::string c = Lower(Trim(materialClass));
+    auto in = [&](std::initializer_list<const char*> names) {
+        return std::any_of(names.begin(), names.end(), [&](const char* n) { return c == n; });
+    };
+    auto has = [&](const char* part) { return c.find(part) != std::string::npos; };
+    if (c == "keep") return Renderer::Keep;
+    if (c.empty() || in({"openpbr", "openpbrmaterial", "openpbr_material", "openpbr_mtl"})) return Renderer::OpenPbr;
+    if (in({"fstorm", "fstorm_legacy"})) return Renderer::FStorm;
+    if (in({"fstormpbr", "fstorm_pbr"})) return Renderer::FStormPbr;
+    if (in({"corona", "corona_physical", "coronaphysicalmtl", "_coronaphysicalmtl"})) return Renderer::Corona;
+    if (StartsWith<std::string>(c, "corona") || StartsWith<std::string>(c, "_corona")) return Renderer::Corona;
+    if (has("open_pbr_surf") || has("openpbrsurf") ||
+        in({"octanepbr", "octane_pbr", "octane_openpbr", "octane_open_pbr"}))
+        return Renderer::OctanePbr;
+    if (has("universal_material") || in({"octaneuniversal", "octane_universal"})) return Renderer::OctaneUniversal;
+    if (has("std_surface") || StartsWith<std::string>(c, "octane")) return Renderer::OctaneStd;
+    if (has("physical")) return Renderer::Physical;
+    if (has("ai_standard") || in({"arnold", "standard_surface"})) return Renderer::Arnold;
+    if (has("redshift") || in({"rs_standard_material", "rsstandardmaterial"})) return Renderer::Redshift;
+    if (has("vray") || in({"v-ray", "v_ray_mtl"})) return Renderer::VRay;
+    throw BadParam("material_class '" + materialClass + "' is not one smart_import builds: OpenPBR_Material (default), "
+                   "PhysicalMaterial, ai_standard_surface, RS_Standard_Material, VRayMtl, CoronaPhysicalMtl, FStorm, "
+                   "FStormPBR, Std_Surface_Mtl, Open_PBR_Surf__Mtl, Universal_material, or 'keep' (the importer's own)");
+}
+
+static RendererSpec SpecOf(Renderer r) {
+    switch (r) {
+    case Renderer::Keep: return {r, "the importer's materials", {}};
+    case Renderer::OpenPbr: return {r, "OpenPBR", {"OpenPBR_Material", "OpenPBRMaterial", "OpenPBR_Mtl", "PhysicalMaterial"}};
+    case Renderer::Physical: return {r, "Physical Material", {"PhysicalMaterial"}};
+    case Renderer::Arnold: return {r, "Arnold", {"ai_standard_surface"}};
+    case Renderer::Redshift: return {r, "Redshift", {"RS_Standard_Material"}};
+    case Renderer::VRay: return {r, "V-Ray", {"VRayMtl"}};
+    // MAXScript's CoronaPhysicalMtl() makes a _CoronaPhysicalMtl.
+    case Renderer::Corona: return {r, "Corona", {"CoronaPhysicalMtl", "_CoronaPhysicalMtl"}};
+    case Renderer::FStorm: return {r, "FStorm", {"FStorm"}};
+    case Renderer::FStormPbr: return {r, "FStorm PBR", {"FStormPBR"}};
+    case Renderer::OctaneStd: return {r, "Octane Standard Surface", {"Std_Surface_Mtl"}};
+    case Renderer::OctanePbr: return {r, "Octane OpenPBR Surface", {"Open_PBR_Surf__Mtl"}};
+    case Renderer::OctaneUniversal: return {r, "Octane Universal", {"Universal_material"}};
+    }
+    return {r, "?", {}};
+}
+
+static bool IsOctane(Renderer r) {
+    return r == Renderer::OctaneStd || r == Renderer::OctanePbr || r == Renderer::OctaneUniversal;
+}
+static bool IsFStorm(Renderer r) { return r == Renderer::FStorm || r == Renderer::FStormPbr; }
+
+// Map slots by channel, each name tried in turn.
+static std::vector<std::string> SlotNames(Renderer r, const std::string& channel) {
+    using Table = std::map<std::string, std::vector<std::string>>;
+    static const Table openPbr = {
+        {"diffuse", {"base_color_map"}},
+        {"roughness", {"specular_roughness_map", "roughness_map"}},
+        {"metallic", {"base_metalness_map", "metalness_map"}},
+        // Normals go through a Normal_Bump in bump_map, as Autodesk's OpenPBR <-> UsdPreviewSurface mapping does.
+        {"normal", {"bump_map"}}, {"bump", {"bump_map"}},
+        {"displacement", {"displacement_map"}},
+        {"opacity", {"geometry_opacity_map", "cutout_map"}},
+        {"emission", {"emission_color_map", "emit_color_map"}},
+        {"specular", {"specular_color_map", "refl_color_map"}},
+    };
+    static const Table physical = {
+        {"diffuse", {"base_color_map"}}, {"roughness", {"roughness_map"}}, {"metallic", {"metalness_map"}},
+        {"normal", {"bump_map"}}, {"bump", {"bump_map"}}, {"displacement", {"displacement_map"}},
+        // emit_color_map is the emission colour; emission_map is its weight.
+        {"opacity", {"cutout_map"}}, {"emission", {"emit_color_map"}}, {"specular", {"refl_color_map"}},
+    };
+    static const Table arnold = {
+        {"diffuse", {"base_color_shader"}}, {"roughness", {"specular_roughness_shader"}},
+        {"metallic", {"metalness_shader"}}, {"normal", {"normal_shader"}}, {"bump", {"normal_shader"}},
+        {"opacity", {"opacity_shader"}}, {"emission", {"emission_color_shader"}},
+        {"translucency", {"transmission_shader"}}, {"specular", {"specular_color_shader"}},
+    };
+    static const Table redshift = {
+        {"diffuse", {"base_color_map"}}, {"roughness", {"refl_roughness_map"}}, {"metallic", {"metalness_map"}},
+        {"normal", {"bump_input"}}, {"bump", {"bump_input"}}, {"displacement", {"displacement_input"}},
+        {"opacity", {"opacity_color_map"}}, {"emission", {"emission_color_map"}},
+        {"translucency", {"refr_color_map"}}, {"specular", {"refl_color_map"}},
+    };
+    static const Table vray = {
+        {"diffuse", {"texmap_diffuse"}},
+        // With brdf_useRoughness on, reflection roughness is texmap_reflectionGlossiness
+        // (texmap_roughness is the diffuse Oren-Nayar roughness).
+        {"roughness", {"texmap_reflectionGlossiness"}},
+        {"metallic", {"texmap_metalness"}}, {"normal", {"texmap_bump"}}, {"bump", {"texmap_bump"}},
+        {"displacement", {"texmap_displacement"}}, {"opacity", {"texmap_opacity"}},
+        {"emission", {"texmap_self_illumination"}}, {"translucency", {"texmap_translucent"}},
+        {"specular", {"texmap_reflection"}},
+    };
+    static const Table corona = {
+        {"diffuse", {"baseTexmap"}}, {"roughness", {"baseRoughnessTexmap"}}, {"metallic", {"metalnessTexmap"}},
+        {"normal", {"baseBumpTexmap"}}, {"bump", {"baseBumpTexmap"}}, {"displacement", {"displacementTexmap"}},
+        {"opacity", {"opacityTexmap"}}, {"emission", {"selfIllumTexmap"}},
+        {"translucency", {"translucencyColorTexmap"}},
+    };
+    static const Table fstorm = {
+        {"diffuse", {"diffuse_tex"}}, {"roughness", {"reflection_glossy_tex"}}, {"normal", {"bump_texture"}},
+        {"bump", {"bump_texture"}}, {"opacity", {"opacity_tex"}}, {"emission", {"emission_texture"}},
+        {"translucency", {"translucence_tex"}}, {"specular", {"reflection_tex"}},
+        {"displacement", {"displacement_texture"}},
+    };
+    static const Table fstormPbr = {
+        {"diffuse", {"color_tex"}}, {"roughness", {"roughness_tex"}}, {"metallic", {"metalness_tex"}},
+        {"normal", {"bump_tex"}}, {"bump", {"bump_tex"}}, {"opacity", {"opacity_tex"}},
+        {"emission", {"emission_texture"}}, {"translucency", {"translucence_texture"}},
+        {"specular", {"reflection_texture"}}, {"displacement", {"displacement_texture"}},
+    };
+    static const Table octaneStd = {
+        {"diffuse", {"baseColor_tex", "albedo_tex"}}, {"roughness", {"roughness_tex"}}, {"metallic", {"metallic_tex"}},
+        {"normal", {"normal_tex"}}, {"bump", {"bump_tex"}}, {"displacement", {"displacement"}},
+        {"opacity", {"opacity_tex"}}, {"emission", {"emissionColor_tex", "emission"}},
+        {"translucency", {"transmissionColor_tex", "transmission_tex"}}, {"specular", {"specularColor_tex", "specular_tex"}},
+    };
+    static const Table octaneUniversal = {
+        {"diffuse", {"albedo_tex"}}, {"roughness", {"roughness_tex"}}, {"metallic", {"metallic_tex"}},
+        {"normal", {"normal_tex"}}, {"bump", {"bump_tex"}}, {"displacement", {"displacement"}},
+        {"opacity", {"opacity_tex"}}, {"emission", {"emission"}}, {"translucency", {"transmission_tex"}},
+        {"specular", {"specular_tex"}},
+    };
+    const Table* table = nullptr;
+    switch (r) {
+    case Renderer::OpenPbr: table = &openPbr; break;
+    case Renderer::Physical: table = &physical; break;
+    case Renderer::Arnold: table = &arnold; break;
+    case Renderer::Redshift: table = &redshift; break;
+    case Renderer::VRay: table = &vray; break;
+    case Renderer::Corona: table = &corona; break;
+    case Renderer::FStorm: table = &fstorm; break;
+    case Renderer::FStormPbr: table = &fstormPbr; break;
+    case Renderer::OctaneStd: case Renderer::OctanePbr: table = &octaneStd; break;
+    case Renderer::OctaneUniversal: table = &octaneUniversal; break;
+    default: return {};
+    }
+    const auto it = table->find(channel);
+    return it == table->end() ? std::vector<std::string>{} : it->second;
+}
+
+// Constant properties: base colour, roughness, metalness and what makes glass, first that exists wins.
+static std::vector<std::string> ConstantNames(Renderer r, const std::string& what) {
+    switch (r) {
+    case Renderer::OpenPbr:
+        if (what == "base_color") return {"base_color"};
+        if (what == "roughness") return {"specular_roughness", "roughness"};
+        if (what == "metalness") return {"base_metalness", "metalness"};
+        if (what == "glass") return {"transmission_weight", "transparency"};
+        break;
+    case Renderer::Physical:
+        if (what == "base_color") return {"base_color"};
+        if (what == "roughness") return {"roughness"};
+        if (what == "metalness") return {"metalness"};
+        if (what == "glass") return {"transparency"};
+        break;
+    case Renderer::Arnold:
+        if (what == "base_color") return {"base_color"};
+        if (what == "roughness") return {"specular_roughness"};
+        if (what == "metalness") return {"metalness"};
+        if (what == "glass") return {"transmission"};
+        break;
+    case Renderer::Redshift:
+        if (what == "base_color") return {"base_color"};
+        if (what == "roughness") return {"refl_roughness"};
+        if (what == "metalness") return {"metalness"};
+        if (what == "glass") return {"refr_weight"};
+        break;
+    case Renderer::VRay:  // brdf_useRoughness is on, so reflection_glossiness reads as roughness
+        if (what == "base_color") return {"diffuse"};
+        if (what == "roughness") return {"reflection_glossiness"};
+        if (what == "metalness") return {"reflection_metalness"};
+        break;
+    case Renderer::Corona:
+        if (what == "base_color") return {"baseColor"};
+        if (what == "roughness") return {"baseRoughness"};
+        if (what == "glass") return {"refractionAmount"};
+        break;
+    case Renderer::FStorm:
+        if (what == "base_color") return {"diffuse"};
+        break;
+    case Renderer::FStormPbr:
+        if (what == "base_color") return {"color"};
+        if (what == "roughness") return {"roughness"};
+        if (what == "metalness") return {"metalness"};
+        break;
+    case Renderer::OctaneStd: case Renderer::OctanePbr:
+        if (what == "base_color") return {"baseColor", "albedo"};
+        if (what == "roughness") return {"roughness"};
+        if (what == "metalness") return {"metallic"};
+        break;
+    case Renderer::OctaneUniversal:
+        if (what == "base_color") return {"albedo"};
+        if (what == "roughness") return {"roughness"};
+        if (what == "metalness") return {"metallic"};
+        break;
+    default: break;
+    }
+    return {};
+}
+
+static bool IsColorChannel(const std::string& channel) {
+    return channel == "diffuse" || channel == "specular" || channel == "emission";
+}
+
+static ReferenceTarget* NewInstance(SClass_ID super, const char* cls, const std::string& name) {
+    ClassDesc* cd = FindClass(cls, {super});
+    if (!cd) throw NotFound(std::string("no class ") + cls + " in this 3ds Max");
+    auto* created = static_cast<Animatable*>(GetCOREInterface()->CreateInstance(super, cd->ClassID()));
+    if (!created || created->SuperClassID() != super) {
+        FreeUnused(created);
+        throw MaxError(std::string("3ds Max could not create ") + WithArticle(cls));
+    }
+    auto* base = static_cast<MtlBase*>(created);
+    base->SetName(MSTR(Utf8ToWide(name).c_str()));
+    return base;
+}
+
+// A Bitmaptexture that reads colour maps with the input colour policy and data maps raw.
+// A plain Bitmaptexture of an 8-bit file loads as sRGB with gamma 2.2 (measured on 3ds
+// Max 2027), which bends normals and shifts roughness and metalness. This is the same
+// openBitmap call MAXScript makes: under OCIO with a Raw colour space, else gamma 1.0.
+static Texmap* PbrBitmap(const fs::path& file, bool raw) {
+    bool ocio = false;
+#if MAX_SDK_VERSION >= 2024
+    using MaxSDK::ColorManagement::ColorPipelineMode;
+    if (auto* pipeline = MaxSDK::ColorManagement::IColorPipelineMgr::GetInstance()) {
+        const ColorPipelineMode mode = pipeline->GetColorPipelineMode();
+        // Every mode past these two is an OCIO one (kOCIO_ENVVAR arrived after 2024).
+        ocio = mode != ColorPipelineMode::kUNMANAGED && mode != ColorPipelineMode::kGAMMA;
+    }
+#endif
+    ScopedMaxScriptEvaluationContext context;
+    five_value_locals(path, space, bmp, status, tex);
+    vl.path = new String(file.wstring().c_str());
+    if (raw && ocio) {
+        for (const MCHAR* name : {_M("Raw"), _M("Utility - Raw"), _M("raw")}) {
+            vl.space = new String(name);
+            Value* args[] = {vl.path, &keyarg_marker, Name::intern(_M("colorSpace")), vl.space};
+            try {
+                ScopedSaveCurrentFrames frames(context.Get_TLS());
+                vl.bmp = MxsCall(_M("openBitmap"), args, 4);
+                vl.status = vl.bmp && vl.bmp != &undefined ? vl.bmp->_get_property(Name::intern(_M("colorSpaceStatus")))
+                                                           : nullptr;
+            } catch (...) {
+                vl.bmp = nullptr;
+                vl.status = nullptr;
+            }
+            if (vl.status == Name::intern(_M("normal"))) break;
+            vl.bmp = nullptr;
+        }
+        if (!vl.bmp) throw MaxError("this OCIO configuration has no Raw colour space to read '" + PathText(file) + "' as data");
+    } else if (raw) {
+        vl.status = Float::intern(1.0f);  // rooted while openBitmap runs
+        Value* args[] = {vl.path, &keyarg_marker, Name::intern(_M("gamma")), vl.status};
+        vl.bmp = MxsCall(_M("openBitmap"), args, 4);
+    } else {
+        Value* args[] = {vl.path};
+        vl.bmp = MxsCall(_M("openBitmap"), args, 1);
+    }
+    if (!vl.bmp || vl.bmp == &undefined) throw MaxError("3ds Max could not read '" + PathText(file) + "'");
+    vl.space = new String(file.stem().wstring().c_str());
+    Value* args[] = {&keyarg_marker, Name::intern(_M("name")), vl.space, Name::intern(_M("bitmap")), vl.bmp};
+    vl.tex = MxsCall(_M("Bitmaptexture"), args, 5);
+    Texmap* tex = vl.tex ? vl.tex->to_texmap() : nullptr;
+    if (!tex) throw MaxError("3ds Max could not make a Bitmaptexture of '" + PathText(file) + "'");
+    return tex;
+}
+
+// One material built from a decision.
+class MaterialBuild {
+public:
+    MaterialBuild(Renderer r, bool displacement) : r_(r), displacement_(displacement), t_(Now()) {}
+
+    Mtl* mtl = nullptr;
+    std::string cls;
+    std::vector<std::string> wired, skipped, constants;
+
+    void Build(const Decision& d, const std::string& name) {
+        NoAnimate noAnimate;  // a new material takes values, not keys, with Auto Key on
+        for (const char* candidate : SpecOf(r_).classes) {
+            if (!FindClass(candidate, {MATERIAL_CLASS_ID})) continue;
+            mtl = static_cast<Mtl*>(NewInstance(MATERIAL_CLASS_ID, candidate, name));
+            cls = HandlerHelpers::MaxScriptVisibleClassName(mtl);
+            break;
+        }
+        if (!mtl) throw NotFound(std::string(SpecOf(r_).label) + " is not installed in this 3ds Max");
+        try {
+            Setup();
+            Maps(d.maps);
+            Constants(d);
+        } catch (...) {
+            FreeUnwired();
+            mtl->DeleteMe();
+            mtl = nullptr;
+            throw;
+        }
+        FreeUnwired();
+    }
+
+private:
+    Renderer r_;
+    bool displacement_;
+    TimeValue t_;
+    std::vector<Texmap*> created_;  // in creation order: a map is made after the maps it references
+
+    // Maps made and not wired anywhere. In creation order, so freeing one (and with it the
+    // maps only it referenced) never reaches a map visited later; wired ones are kept.
+    void FreeUnwired() {
+        for (Texmap* tex : created_) FreeUnused(tex);
+        created_.clear();
+    }
+
+    bool Set(Animatable* owner, const std::string& name, nb::handle value) {
+        try {
+            SetParam(owner, name, value, t_);
+            return true;
+        } catch (...) {
+            return false;
+        }
+    }
+    void Require(Animatable* owner, const std::string& name, nb::handle value) {
+        if (!Set(owner, name, value))
+            throw MaxError("could not set " + HandlerHelpers::MaxScriptVisibleClassName(owner) + "." + name);
+    }
+    std::optional<std::string> SetFirst(Animatable* owner, const std::vector<std::string>& names, nb::handle value) {
+        for (const std::string& name : names)
+            if (Set(owner, name, value)) return name;
+        return std::nullopt;
+    }
+    static nb::object Ref(ReferenceTarget* target) { return RefToPython(target); }
+
+    Texmap* Map(const char* cls, const std::string& name) {
+        Texmap* tex = static_cast<Texmap*>(NewInstance(TEXMAP_CLASS_ID, cls, name));
+        created_.push_back(tex);
+        return tex;
+    }
+
+    void Setup() {
+        if (r_ == Renderer::Corona) Set(mtl, "roughnessMode", nb::int_(0));
+        if (r_ == Renderer::VRay) Set(mtl, "brdf_useRoughness", nb::bool_(true));
+        // A white specular/reflection colour: the metalness workflow's Fresnel does the rest.
+        SetFirst(mtl, {"specular_color", "specularColor", "refl_color", "reflection"}, nb::make_tuple(1.0, 1.0, 1.0));
+    }
+
+    // The renderer's image node; colour maps use the input colour policy, data maps are raw.
+    Texmap* Image(const std::string& channel, const fs::path& file, bool normalData = false) {
+        const bool raw = !IsColorChannel(channel);
+        const std::string name = Text(file.stem().wstring());
+        const nb::str path(PathText(file).c_str());
+        if (r_ == Renderer::Arnold) {
+            Texmap* tex = Map("ai_image", name);
+            Require(tex, "filename", path);
+            Set(tex, "color_space", nb::str(raw ? "Raw" : "sRGB"));
+            return tex;
+        }
+        if (IsOctane(r_)) {
+            // Octane's default colour space; other names fall through to an OCIO lookup.
+            Texmap* tex = Map("Image_MTX", name);
+            Require(tex, "filename", path);
+            return tex;
+        }
+        if (IsFStorm(r_)) {
+            Texmap* tex = Map("FStormBitmap", name);
+            Require(tex, "input_gamma", nb::bool_(!raw));
+            Set(tex, "gamma", nb::float_(1.0));
+            Require(tex, "normal_map", nb::bool_(normalData));
+            Require(tex, "filename", path);
+            return tex;
+        }
+        Texmap* tex = PbrBitmap(file, raw);
+        created_.push_back(tex);
+        return tex;
+    }
+
+    bool Wire(const std::string& channel, Texmap* tex, const std::string& label) {
+        const std::vector<std::string> names = SlotNames(r_, channel);
+        const std::optional<std::string> slot = SetFirst(mtl, names, Ref(tex));
+        if (!slot) {
+            skipped.push_back(label + "(no slot)");
+            return false;
+        }
+        if (r_ == Renderer::Corona) {
+            Set(mtl, *slot + "On", nb::bool_(true));
+        } else if (IsFStorm(r_)) {
+            const std::string enable = *slot == "translucence_texture" ? "translucence_tex_on" : *slot + "_on";
+            Set(mtl, enable, nb::bool_(true));
+        } else {
+            Set(mtl, *slot + "_on", nb::bool_(true));
+            Set(mtl, *slot + "_enable", nb::bool_(true));
+            if (EndsWith<std::string>(*slot, "_tex")) Set(mtl, slot->substr(0, slot->size() - 4) + "_input_type", nb::int_(2));
+        }
+        wired.push_back(label + "->" + *slot);
+        return true;
+    }
+
+    // ao, roughness and metallic out of one packed image.
+    std::map<std::string, Texmap*> SplitOrm(const fs::path& file) {
+        const std::string name = Text(file.stem().wstring());
+        std::map<std::string, Texmap*> out;
+        const char* channels[] = {"ao", "roughness", "metallic"};
+        if (r_ == Renderer::Corona) {
+            // ColorCorrection's channel rewiring, without an OSL loader.
+            Texmap* source = Image("orm", file);
+            for (int i = 0; i < 3; ++i) {
+                Texmap* pick = Map("ColorCorrection", name + "_" + channels[i]);
+                Require(pick, "map", Ref(source));
+                Require(pick, "rewireMode", nb::int_(3));
+                for (const char* p : {"rewireR", "rewireG", "rewireB"}) Require(pick, p, nb::int_(i));
+                out[channels[i]] = pick;
+            }
+            return out;
+        }
+        if (IsOctane(r_)) {
+            Texmap* source = Image("orm", file);
+            for (int i = 0; i < 3; ++i) {
+                Texmap* pick = Map("Channel_picker", name + "_" + channels[i]);
+                Require(pick, "texture_tex", Ref(source));
+                Set(pick, "texture_input_type", nb::int_(2));
+                Require(pick, "colorChannel", nb::int_(i));
+                out[channels[i]] = pick;
+            }
+            return out;
+        }
+        // UberBitmap2 with its R, G and B outputs (2, 3, 4); it reads an 8-bit file as sRGB unless told Raw.
+        Texmap* uber = Map("OSLMap", name);
+        const MSTR maxRoot(GetCOREInterface()->GetDir(APP_MAX_SYS_ROOT_DIR));
+        const fs::path osl = fs::path(maxRoot.data()) / L"OSL" / L"UberBitmap2.osl";
+        Require(uber, "OSLPath", nb::str(PathText(osl).c_str()));
+        Set(uber, "OSLAutoUpdate", nb::bool_(true));
+        Require(uber, "filename", nb::str(PathText(file).c_str()));
+        Set(uber, "filename_colorspace", nb::str("Raw"));
+        for (int i = 0; i < 3; ++i) {
+            Texmap* pick = Map("MultiOutputChannelTexmapToTexmap", name + "_" + channels[i]);
+            Require(pick, "sourceMap", Ref(uber));
+            Require(pick, "outputChannelIndex", nb::int_(2 + i));
+            out[channels[i]] = pick;
+        }
+        return out;
+    }
+
+    Texmap* Invert(Texmap* gloss) {
+        if (IsOctane(r_)) {
+            Texmap* inv = Map("Invert_MTX", "GlossToRough");
+            Require(inv, "input_tex", Ref(gloss));
+            Set(inv, "input_input_type", nb::int_(2));
+            return inv;
+        }
+        Texmap* inv = Map("Output", "GlossToRough");
+        Require(inv, "map1", Ref(gloss));
+        const std::optional<nb::object> output = MxsGet(inv, "output", t_);
+        ReferenceTarget* out = output ? PythonToRef(*output, 0, "output") : nullptr;
+        if (!out || !Set(out, "invert", nb::bool_(true))) throw MaxError("could not invert the glossiness map");
+        return inv;
+    }
+
+    Texmap* NormalNode(Texmap* normal, Texmap* bump) {
+        Texmap* node = nullptr;
+        switch (r_) {
+        case Renderer::Arnold:
+            node = Map("ai_normal_map", "NormalMap");
+            Require(node, "input_shader", Ref(normal));
+            if (bump) {
+                Texmap* both = Map("ai_bump2d", "NormalBump");
+                Require(both, "bump_map_shader", Ref(bump));
+                Require(both, "normal_shader", Ref(node));
+                node = both;
+            }
+            return node;
+        case Renderer::Redshift:
+            node = Map("RS_Bump_Map", "NormalMap");
+            Require(node, "input_map", Ref(normal));
+            Require(node, "inputType", nb::int_(1));
+            return node;
+        case Renderer::VRay:
+            node = Map("VRayNormalMap", "NormalMap");
+            Require(node, "normal_map", Ref(normal));
+            if (bump) Require(node, "bump_map", Ref(bump));
+            return node;
+        case Renderer::Corona:
+            node = Map("CoronaNormal", "NormalMap");
+            Require(node, "normalMap", Ref(normal));
+            Set(node, "addGamma", nb::bool_(false));
+            if (bump) Require(node, "additionalBump", Ref(bump));
+            return node;
+        default:
+            node = Map("Normal_Bump", "NormalBump");
+            Require(node, "normal_map", Ref(normal));
+            if (bump) Require(node, "bump_map", Ref(bump));
+            return node;
+        }
+    }
+
+    Texmap* BumpNode(Texmap* bump) {
+        switch (r_) {
+        case Renderer::Arnold: {
+            Texmap* node = Map("ai_bump2d", "Bump");
+            Require(node, "bump_map_shader", Ref(bump));
+            return node;
+        }
+        case Renderer::Redshift: {
+            Texmap* node = Map("RS_Bump_Map", "Bump");
+            Require(node, "input_map", Ref(bump));
+            Require(node, "inputType", nb::int_(0));
+            return node;
+        }
+        case Renderer::OpenPbr: case Renderer::Physical: {
+            Texmap* node = Map("Normal_Bump", "Bump");
+            Require(node, "bump_map", Ref(bump));
+            return node;
+        }
+        default: return bump;
+        }
+    }
+
+    void Maps(const TextureGroup& maps) {
+        std::map<std::string, Texmap*> made;
+        auto file = [&](const char* channel) { return maps.Find(channel); };
+        if (const fs::path* orm = file("orm")) {
+            if (IsFStorm(r_)) skipped.push_back("orm(FStorm takes separate AO, roughness and metallic images)");
+            else made = SplitOrm(*orm);
+        }
+        // A specular map beside roughness or metalness is an F0 map (Megascans' averages about
+        // 0.1); in a specular colour slot it dims every reflection tenfold.
+        // Roughness wins over glossiness, so any roughness, metalness or ORM map makes this a metal/roughness material.
+        const bool metalRough = file("roughness") || file("metallic") || file("orm");
+        for (const auto& [channel, path] : maps.channels) {
+            if (channel == "orm" || channel == "ao" || channel == "ior" || made.count(channel)) continue;
+            if (channel == "displacement" && !displacement_) continue;
+            if (channel == "metallic" && r_ == Renderer::FStorm) continue;
+            if (channel == "specular" && metalRough) {
+                skipped.push_back("specular(an F0 map of a metal/roughness set)");
+                continue;
+            }
+            if (SlotNames(r_, channel == "glossiness" ? "roughness" : channel).empty()) {
+                skipped.push_back(channel + "(no slot on " + cls + ")");
+                continue;
+            }
+            if ((r_ == Renderer::Redshift || IsFStorm(r_)) && channel == "bump" && file("normal")) {
+                skipped.push_back("bump(one bump input; the normal map has it)");
+                continue;
+            }
+            if (channel == "glossiness" && (file("roughness") || (file("orm") && !IsFStorm(r_)))) {
+                skipped.push_back("glossiness(roughness takes the slot)");
+                continue;
+            }
+            made[channel] = Image(channel, path, IsFStorm(r_) && channel == "normal");
+        }
+
+        if (file("ao") || file("orm")) skipped.push_back("ao(not multiplied into the base colour: the renderer occludes)");
+        if (made.count("diffuse")) Wire("diffuse", made["diffuse"], "diffuse");
+
+        if (made.count("roughness")) {
+            Wire("roughness", made["roughness"], file("orm") && !file("roughness") ? "roughness(orm)" : "roughness");
+        } else if (made.count("glossiness")) {
+            Texmap* gloss = made["glossiness"];
+            if (r_ == Renderer::FStormPbr) {
+                Require(gloss, "color_correct_on", nb::bool_(true));
+                Require(gloss, "inverted", nb::bool_(true));
+                Wire("roughness", gloss, "glossiness(inverted)");
+            } else if (r_ == Renderer::FStorm) {
+                Set(mtl, "refl_glossiness_invert", nb::int_(0));
+                Wire("roughness", gloss, "glossiness");
+            } else {
+                Wire("roughness", Invert(gloss), "glossiness(inverted)");
+            }
+        }
+        if (r_ == Renderer::FStorm && made.count("roughness")) Set(mtl, "refl_glossiness_invert", nb::int_(1));
+
+        if (made.count("metallic")) Wire("metallic", made["metallic"], file("orm") && !file("metallic") ? "metallic(orm)" : "metallic");
+        else if (r_ == Renderer::FStorm && file("metallic")) skipped.push_back("metallic(the FStorm material has none; use FStormPBR)");
+
+        Texmap* bump = made.count("bump") ? made["bump"] : nullptr;
+        if (made.count("normal")) {
+            if (IsFStorm(r_)) {
+                Wire("normal", made["normal"], "normal");
+            } else if (IsOctane(r_)) {
+                Wire("normal", made["normal"], "normal");
+                if (bump) Wire("bump", bump, "bump");
+            } else {
+                Wire("normal", NormalNode(made["normal"], bump), bump ? "normal+bump" : "normal");
+                // PhysicalMaterial's bump_map_amt defaults to 0.3, a normal map at 30%.
+                if (r_ == Renderer::OpenPbr || r_ == Renderer::Physical) Set(mtl, "bump_map_amt", nb::float_(1.0));
+            }
+        } else if (bump) {
+            Wire("bump", BumpNode(bump), "bump");
+        }
+
+        for (const char* channel : {"displacement", "opacity", "emission", "translucency", "specular"}) {
+            const std::string c = channel;
+            if (!made.count(c)) {
+                if (c == "displacement" && file("displacement") && !displacement_) skipped.push_back("displacement(off)");
+                continue;
+            }
+            Texmap* tex = made[c];
+            if (c == "emission") {
+                if (r_ == Renderer::Corona) Set(mtl, "selfIllumLevel", nb::float_(1.0));
+                // OpenPBR's and Redshift's emission_weight and Arnold's emission default to 0, which hides the map.
+                if (r_ == Renderer::OpenPbr || r_ == Renderer::Redshift) Set(mtl, "emission_weight", nb::float_(1.0));
+                if (r_ == Renderer::Arnold) Set(mtl, "emission", nb::float_(1.0));
+                if (IsFStorm(r_)) {
+                    Set(mtl, "emission_enabled", nb::bool_(true));
+                    Set(mtl, "emission_power", nb::float_(1.0));
+                }
+            }
+            if (c == "translucency" && r_ == Renderer::Corona) {
+                Set(mtl, "useThinMode", nb::bool_(true));
+                Set(mtl, "translucencyFraction", nb::float_(0.5));
+            }
+            if (c == "displacement" && IsFStorm(r_)) Set(mtl, "displacement_on", nb::bool_(true));
+            if (c == "displacement" && r_ == Renderer::Redshift) {
+                // displacement_input takes an RS_Displacement, which reads the image as a height field.
+                Texmap* node = Map("RS_Displacement", "Displacement");
+                Require(node, "texMap_map", Ref(tex));
+                tex = node;
+            }
+            if (c == "displacement" && IsOctane(r_)) {
+                // Octane's displacement slot takes a Texture_displacement, not an image.
+                Texmap* node = Map("Texture_displacement", "Displacement");
+                Require(node, "texture_tex", Ref(tex));
+                Set(node, "texture_input_type", nb::int_(2));
+                tex = node;
+            }
+            Wire(c, tex, c);
+        }
+        if (file("ior")) skipped.push_back("ior(no map slot)");
+    }
+
+    void Constant(const std::string& what, nb::handle value, const std::string& shown) {
+        const std::vector<std::string> names = ConstantNames(r_, what);
+        const std::optional<std::string> set = names.empty() ? std::nullopt : SetFirst(mtl, names, value);
+        if (set) constants.push_back(what + "=" + shown + "->" + *set);
+        else skipped.push_back(what + "(no property on " + cls + ")");
+    }
+
+    void Constants(const Decision& d) {
+        if (d.bind == Bind::FileSet || !d.slot) return;
+        const AuthoredSlot& slot = *d.slot;
+        const TextureGroup& maps = d.maps;
+        const bool orm = maps.Find("orm") && !IsFStorm(r_);  // FStorm takes no ORM image
+        const bool hasRough = maps.Find("roughness") || maps.Find("glossiness") || orm;
+        const bool hasMetal = (maps.Find("metallic") && r_ != Renderer::FStorm) || orm;
+        std::optional<float> roughness = slot.roughness, metalness = slot.metalness;
+        if (d.glass) {
+            metalness = 0.0f;
+            if (!hasRough) roughness = 0.0f;
+        }
+        auto number = [](float v) {
+            char text[32];
+            std::snprintf(text, sizeof text, "%.3g", v);
+            return std::string(text);
+        };
+        if (slot.base && !maps.Find("diffuse") && !d.glass)
+            Constant("base_color", nb::make_tuple(slot.base->r, slot.base->g, slot.base->b),
+                     "(" + number(slot.base->r) + ", " + number(slot.base->g) + ", " + number(slot.base->b) + ")");
+        if (roughness && !hasRough) {
+            const float v = std::clamp(*roughness, 0.0f, 1.0f);
+            if (r_ == Renderer::FStorm) {
+                if (Set(mtl, "refl_glossiness", nb::float_(1.0f - v))) constants.push_back("roughness=" + number(v) + "->refl_glossiness=1-r");
+            } else {
+                Constant("roughness", nb::float_(v), number(v));
+            }
+        }
+        if (metalness && !hasMetal) {
+            const float v = std::clamp(*metalness, 0.0f, 1.0f);
+            if (r_ == Renderer::Corona) {
+                if (Set(mtl, "metalnessMode", nb::int_(v >= 0.5f ? 1 : 0))) constants.push_back("metalness=" + number(v) + "->metalnessMode");
+            } else if (r_ != Renderer::FStorm) {
+                Constant("metalness", nb::float_(v), number(v));
+            }
+        }
+        if (d.glass) {
+            if (r_ == Renderer::VRay || IsFStorm(r_)) {
+                if (Set(mtl, "refraction", nb::make_tuple(1.0, 1.0, 1.0))) constants.push_back("glass->refraction=white");
+                else skipped.push_back("glass(no refraction on " + cls + ")");
+            } else {
+                Constant("glass", nb::float_(1.0), "1");
+            }
+        }
+    }
+};
+
+// Puts a material where a decision says, and only there.
+static size_t Place(Mtl* mtl, const std::vector<SlotUse>& uses) {
+    size_t placed = 0;
+    for (const SlotUse& use : uses) {
+        if (!InScene(use.node)) continue;
+        if (use.sub < 0) {
+            use.node->SetMtl(mtl);
+            ++placed;
+            continue;
+        }
+        Mtl* multi = use.node->GetMtl();
+        if (!multi || !multi->IsMultiMtl() || use.sub >= multi->NumSubMtls()) continue;
+        multi->SetSubMtl(use.sub, mtl);
+        ++placed;
+    }
+    return placed;
+}
+
+static nb::list UsesList(const std::vector<SlotUse>& uses) {
+    nb::list out;
+    for (const SlotUse& use : uses) {
+        if (!InScene(use.node)) continue;
+        out.append(nb::make_tuple(Wrap(use.node), use.sub < 0 ? nb::object(nb::none()) : nb::object(nb::int_(use.sub))));
+    }
+    return out;
+}
+
+static nb::list StrList(const std::vector<std::string>& items) {
+    nb::list out;
+    for (const std::string& item : items) out.append(nb::str(item.c_str()));
+    return out;
+}
+
+// ── smart_import() ───────────────────────────────────────────────
+
+static nb::dict SmartImport(const fs::path& path, const std::optional<fs::path>& textureFolder, bool recursive,
+                            const std::optional<double>& gridSpacing, const std::string& lodFilter,
+                            const std::string& namePattern, const std::string& excludePattern,
+                            const std::string& materialClass,
+                            const std::optional<std::map<std::string, std::string>>& bindingsArg, bool displacement,
+                            bool dryRun) {
     RequireMain();
-    const fs::path root = RequireFolder(folder, "folder");
     const std::string lod = Lower(lodFilter);
     if (lod != "lod0" && lod != "all")
         throw BadParam("lod_filter must be 'lod0' (only *_LOD0 and untagged meshes) or 'all', not '" + lodFilter + "'");
-    const fs::path textureRoot = textureFolder ? RequireFolder(*textureFolder, "texture folder") : root;
-    size_t lodSkipped = 0, filteredOut = 0;
-    const std::vector<fs::path> meshes =
-        MeshFiles(root, recursive, lod == "lod0", namePattern, excludePattern, lodSkipped, filteredOut);
+    if (gridSpacing && !(*gridSpacing > 0.0))
+        throw BadParam("grid_spacing must be a positive distance, or None to keep the files' own positions");
+    const Renderer renderer = RendererOf(materialClass);
+    const std::map<std::string, std::string> bindings = bindingsArg ? *bindingsArg : std::map<std::string, std::string>{};
 
-    // Only meshes that bring no materials of their own get textures: .max and USD keep theirs.
+    // The class every rebuilt slot gets, checked before anything is imported.
+    std::string targetClass;
+    if (renderer != Renderer::Keep) {
+        for (const char* candidate : SpecOf(renderer).classes)
+            if (FindClass(candidate, {MATERIAL_CLASS_ID})) {
+                targetClass = candidate;
+                break;
+            }
+        if (targetClass.empty())
+            throw NotFound(std::string(SpecOf(renderer).label) + " is not installed in this 3ds Max (no " +
+                           SpecOf(renderer).classes.front() + " material class)");
+    }
+
+    const fs::path given = Absolute(path);
+    std::error_code ec;
+    size_t lodSkipped = 0, filteredOut = 0;
+    std::vector<fs::path> meshes;
+    fs::path root;
+    if (fs::is_regular_file(given, ec)) {
+        if (!HasExtension(given, kMeshExtensions))
+            throw BadParam("'" + PathText(given) + "' is not a file smart_import imports (.max, .fbx, .obj, .glb, .gltf, "
+                           ".usd*, .abc, ...)");
+        meshes.push_back(given);
+        root = AssetRoot(given);
+    } else {
+        root = RequireFolder(given, "file or folder");
+        meshes = MeshFiles(root, recursive, lod == "lod0", namePattern, excludePattern, lodSkipped, filteredOut);
+    }
+    const bool separateTextures = textureFolder.has_value();
+    const fs::path textureRoot = textureFolder ? RequireFolder(*textureFolder, "texture folder") : root;
+    // A lone file's own asset folder is searched through (its maps sit in textures/ and the like).
+    const bool lone = fs::is_regular_file(given, ec);
+    std::vector<fs::path> textures = Scan(textureRoot, recursive || (lone && !separateTextures), kImageExtensions);
+    // Arnold's auto-generated caches ("name_sRGB_<space>.png.tx") are copies of the images beside them.
+    EraseIf(textures, [](const fs::path& t) {
+        return Extension(t) == L".tx" && HasExtension(fs::path(t).replace_extension(), kImageExtensions);
+    });
+
+    // The file's own match, for files whose slots neither reference nor name a set.
     std::vector<fs::path> eligible;
     std::vector<size_t> eligibleIndex;
     for (size_t i = 0; i < meshes.size(); ++i) {
-        if (Extension(meshes[i]) == L".max" || HasExtension(meshes[i], kUsdExtensions)) continue;
+        if (KindOf(meshes[i]) != AssetKind::Other) continue;  // these keep the materials they carry
         eligible.push_back(meshes[i]);
         eligibleIndex.push_back(i);
     }
-    const std::vector<std::optional<TextureGroup>> matched =
-        MatchTextures(eligible, Scan(textureRoot, recursive, kImageExtensions));
-    std::vector<std::optional<TextureGroup>> groups(meshes.size());
-    for (size_t k = 0; k < eligible.size(); ++k) groups[eligibleIndex[k]] = matched[k];
+    const std::vector<std::optional<TextureGroup>> matched = MatchTextures(eligible, textures);
+
+    std::vector<AssetPlan> plans(meshes.size());
+    for (size_t i = 0; i < meshes.size(); ++i) {
+        AssetPlan& plan = plans[i];
+        plan.file = meshes[i];
+        plan.kind = KindOf(meshes[i]);
+        plan.scope = textures;
+        if (!separateTextures) {
+            const fs::path assetRoot = AssetRoot(meshes[i]);
+            if (_wcsicmp(assetRoot.c_str(), root.c_str()) != 0) {
+                std::vector<fs::path> local;
+                for (const fs::path& t : textures)
+                    if (IsUnder(t, assetRoot)) local.push_back(t);
+                if (!local.empty()) {
+                    plan.scope = std::move(local);
+                    plan.localScope = true;
+                }
+            }
+        }
+        if (plan.kind == AssetKind::Other) plan.sets = SetsOf(plan.scope);
+    }
+    for (size_t k = 0; k < eligible.size(); ++k)
+        if (matched[k]) {
+            // Named by the set most of its maps come from, so it reads like the sets listed beside it.
+            TextureGroup group = *matched[k];
+            std::map<std::wstring, int> votes;
+            for (const auto& [channel, file] : group.channels)
+                if (const std::optional<TextureChannel> found = DetectChannel(file)) ++votes[found->key];
+            group.name = MeshKey(eligible[k]);
+            int most = 0;
+            for (const auto& [key, n] : votes)
+                if (n > most) {
+                    group.name = key;
+                    most = n;
+                }
+            plans[eligibleIndex[k]].fileSet = std::move(group);
+        }
+
+    const std::optional<Class_ID> gltfImporter = [] () -> std::optional<Class_ID> {
+        if (ClassDesc* cd = FindClass(kGltfImporter, {SCENE_IMPORT_CLASS_ID})) return cd->ClassID();
+        return std::nullopt;
+    }();
+    auto importerOf = [&](AssetKind kind) -> std::string {
+        if (kind == AssetKind::Scene) return "merge";
+        if (kind == AssetKind::Gltf) return gltfImporter ? kGltfImporter : "default (KHRglTFImporter is not installed)";
+        return "default";
+    };
+
+    nb::dict report;
+    nb::list skipped, failed;
+    std::vector<std::string> warnings;
+    if (dryRun) {
+        nb::list plan;
+        for (const AssetPlan& p : plans) {
+            if (const size_t count = NodesFrom(p.file)) {
+                skipped.append(AssetEntry(p.file, "already imported: " + std::to_string(count) + " node(s) in the scene came from it"));
+                continue;
+            }
+            nb::dict entry = AssetEntry(p.file, "");
+            entry["importer"] = importerOf(p.kind);
+            nb::dict sets;
+            for (const auto& [key, group] : p.sets) sets[KeyText(key).c_str()] = MapsDict(group);
+            entry["texture_sets"] = sets;
+            entry["file_set"] = p.fileSet ? nb::object(nb::str(KeyText(p.fileSet->name).c_str())) : nb::none();
+            plan.append(entry);
+        }
+        report["plan"] = plan;
+        report["skipped"] = skipped;
+        report["lod_skipped"] = lodSkipped;
+        report["filtered_out"] = filteredOut;
+        return report;
+    }
 
     const size_t columns = std::max<size_t>(1, size_t(std::ceil(std::sqrt(double(meshes.size())))));
-    nb::list imported, skipped, failed;
+    nb::list imported;
+    // Texture sets in reach of an imported file, and the image files any slot took, over all files.
+    std::map<std::wstring, const TextureGroup*> reachable;
+    std::set<std::wstring> used;
     for (size_t i = 0; i < meshes.size(); ++i) {
-        const fs::path& mesh = meshes[i];
-        if (SceneHasNamePrefix(mesh.stem().wstring())) {
-            skipped.append(AssetEntry(mesh, "an object named " + Text(mesh.stem().wstring()) + "* is in the scene"));
+        const AssetPlan& plan = plans[i];
+        const fs::path& mesh = plan.file;
+        if (const size_t count = NodesFrom(mesh)) {
+            skipped.append(AssetEntry(mesh, "already imported: " + std::to_string(count) +
+                                                " node(s) in the scene came from it (user property mx_import_source); "
+                                                "delete them to import it again"));
             continue;
         }
         std::vector<Node> nodes;
+        std::optional<fs::path> mtlx;
+        std::string importer = importerOf(plan.kind);
         try {
-            nodes = Extension(mesh) == L".max" ? MergeNodes(mesh, {}, MERGE_DUPS_RENAME, MERGE_DUP_MTL_USE_SCENE)
-                                               : ImportNodes(mesh);
+            if (plan.kind == AssetKind::Scene) {
+                nodes = MergeNodes(mesh, {}, MERGE_DUPS_RENAME, MERGE_DUP_MTL_USE_SCENE);
+            } else if (plan.kind == AssetKind::Gltf && gltfImporter) {
+                Class_ID id = *gltfImporter;
+                nodes = ImportNodes(mesh, &id);
+            } else {
+                nodes = ImportNodes(mesh);
+            }
         } catch (const std::exception& e) {
             failed.append(AssetEntry(mesh, e.what()));
             continue;
         }
+        if (nodes.empty()) {
+            failed.append(AssetEntry(mesh, "the importer created no objects"));
+            continue;
+        }
         // USD brings its MaterialX materials from a sibling .mtlx.
-        std::optional<fs::path> mtlx;
-        if (HasExtension(mesh, kUsdExtensions)) {
+        if (plan.kind == AssetKind::Usd) {
             fs::path candidate = fs::path(mesh).replace_extension(L".mtlx");
-            std::error_code ec;
             if (fs::is_regular_file(candidate, ec)) {
                 try {
                     const std::vector<Node> more = ImportNodes(candidate);
                     nodes.insert(nodes.end(), more.begin(), more.end());
                     mtlx = candidate;
                 } catch (const std::exception& e) {
-                    failed.append(AssetEntry(candidate, e.what()));
+                    warnings.push_back(Text(mesh.filename().wstring()) + ": its .mtlx did not import: " + e.what());
                 }
             }
         }
-        PlaceOnGrid(nodes, double(i % columns) * gridSpacing, double(i / columns) * gridSpacing);
+        TagSource(nodes, mesh);
+        if (gridSpacing)
+            PlaceOnGrid(nodes, double(i % columns) * *gridSpacing, double(i / columns) * *gridSpacing);
+
+        std::vector<AuthoredSlot> slots;
+        std::vector<INode*> bare;
+        CollectSlots(nodes, slots, bare);
+        std::vector<std::string> fileWarnings;
+        if (plan.kind == AssetKind::Gltf && !gltfImporter)
+            fileWarnings.push_back("imported with the default glTF importer: its materials may be glTFMaterial");
+        const std::vector<Decision> decisions =
+            Decide(plan, slots, bare, targetClass, renderer == Renderer::Keep, bindings, fileWarnings);
+
+        nb::list materials;
+        for (const Decision& d : decisions) {
+            for (const auto& [channel, file] : d.maps.channels) used.insert(SourceKey(file.wstring()));
+            for (const fs::path& file : d.referenced) used.insert(SourceKey(file.wstring()));
+            nb::dict entry;
+            entry["authored"] = d.slot ? nb::object(nb::str(d.slot->name.c_str())) : nb::none();
+            entry["authored_class"] = d.slot ? nb::object(nb::str(d.slot->cls.c_str())) : nb::none();
+            entry["bind"] = BindName(d.bind);
+            entry["texture_set"] = d.set ? nb::object(nb::str(KeyText(*d.set).c_str())) : nb::none();
+            entry["maps"] = MapsDict(d.maps);
+            entry["slots"] = UsesList(d.uses);
+            entry["reason"] = d.reason;
+            // Every entry has every key; what was not built is the importer's material.
+            entry["material"] = d.slot ? RefToPython(d.slot->mtl) : nb::none();
+            entry["class"] = d.slot ? nb::object(nb::str(d.slot->cls.c_str())) : nb::none();
+            entry["wired"] = nb::list();
+            entry["skipped"] = nb::list();
+            entry["constants"] = nb::list();
+            entry["error"] = nb::none();
+            if (d.bind == Bind::Authored) {
+                materials.append(entry);
+                continue;
+            }
+            const std::string name = d.slot ? d.slot->name : d.set ? KeyText(*d.set) : Text(mesh.stem().wstring());
+            MaterialBuild build(renderer, displacement);
+            try {
+                build.Build(d, name);
+            } catch (const std::exception& e) {
+                entry["error"] = std::string("the material was not built, the importer's is kept: ") + e.what();
+                fileWarnings.push_back(name + ": " + e.what());
+                materials.append(entry);
+                continue;
+            }
+            if (!Place(build.mtl, d.uses)) {
+                build.mtl->DeleteMe();
+                entry["error"] = std::string("the material was built but its slots are gone; nothing was changed");
+                fileWarnings.push_back(name + ": its slots are gone");
+                materials.append(entry);
+                continue;
+            }
+            // The viewport builds a new material's shader on its first change message.
+            build.mtl->NotifyDependents(FOREVER, PART_ALL, REFMSG_CHANGE);
+            entry["material"] = RefToPython(build.mtl);
+            entry["class"] = build.cls;
+            entry["wired"] = StrList(build.wired);
+            entry["skipped"] = StrList(build.skipped);
+            entry["constants"] = StrList(build.constants);
+            materials.append(entry);
+        }
+
+        const std::wstring assetKey = AssetKey(mesh);
+        for (const auto& [key, group] : plan.sets)
+            if (plan.localScope || StrictMatch(assetKey, key) || FuzzyMatch(assetKey, key)) reachable.emplace(key, &group);
+
         nb::dict entry = AssetEntry(mesh, "");
+        entry["importer"] = importer;
         entry["nodes"] = nodes;
-        entry["textures"] = Textures(groups[i]);
-        entry["material_name"] = groups[i] ? nb::object(nb::str(Text(groups[i]->name).c_str())) : nb::none();
+        entry["materials"] = materials;
         entry["mtlx"] = mtlx ? nb::object(nb::str(PathText(*mtlx).c_str())) : nb::none();
+        entry["warnings"] = StrList(fileWarnings);
+        for (const std::string& w : fileWarnings) warnings.push_back(Text(mesh.filename().wstring()) + ": " + w);
         imported.append(entry);
     }
-    nb::dict report;
+    // Sets in reach that no slot of any file took: a slot may have missed its maps.
+    nb::dict unused;
+    for (const auto& [key, group] : reachable) {
+        const bool taken = std::any_of(group->channels.begin(), group->channels.end(), [&](const auto& c) {
+            return used.count(SourceKey(c.second.wstring())) > 0;
+        });
+        if (!taken) unused[KeyText(key).c_str()] = MapsDict(*group);
+    }
+    if (nb::len(unused)) {
+        std::vector<std::string> keys;
+        for (auto [key, value] : unused) keys.push_back(nb::cast<std::string>(key));
+        warnings.push_back("texture sets no slot took: " + Join(keys) +
+                           " (a slot may be missing its maps; bindings={'<material name>': '<set>'} routes one)");
+    }
     report["imported"] = imported;
     report["skipped"] = skipped;
     report["failed"] = failed;
+    report["unused_texture_sets"] = unused;
+    report["warnings"] = StrList(warnings);
     report["lod_skipped"] = lodSkipped;
     report["filtered_out"] = filteredOut;
     return report;
@@ -1188,12 +2700,30 @@ void BindFiles(nb::module_& m) {
           "'skip', 'merge' (keep both) or 'delete_old'; materials='rename', 'scene' or 'merged'.");
     m.def("import_file", &ImportFile, "path"_a,
           "Import a file (FBX, OBJ, USD, ...) with its importer's defaults, no dialogs, and return the new nodes.");
-    m.def("smart_import", &SmartImport, "folder"_a, "texture_folder"_a = nb::none(), "recursive"_a = true,
-          "grid_spacing"_a = 200.0, "lod_filter"_a = "lod0", "name_pattern"_a = "", "exclude_pattern"_a = "",
-          "Import the mesh files under folder onto an XY grid, pairing each with its textures by name: {'imported': "
-          "[{'path', 'name', 'nodes', 'textures': {channel: path}, 'material_name', 'mtlx'}], 'skipped', 'failed', "
-          "'lod_skipped', 'filtered_out'}. Skips a file when an object named like its stem is in the scene. "
-          "Keys: {'imported', 'skipped', 'failed', 'lod_skipped', 'filtered_out'}.");
+    m.def("smart_import", &SmartImport, "path"_a, "texture_folder"_a = nb::none(), "recursive"_a = true,
+          "grid_spacing"_a = nb::none(), "lod_filter"_a = "lod0", "name_pattern"_a = "", "exclude_pattern"_a = "",
+          "material_class"_a = "OpenPBR_Material", "bindings"_a = nb::none(), "displacement"_a = false,
+          "dry_run"_a = false,
+          "Import an asset file, or the mesh files under a folder, and give every material slot the importer made a "
+          "material_class material from the texture set that slot belongs to: the maps it references (plus the "
+          "maps of that set the format dropped: metalness, roughness or a packed ORM, normal, bump, opacity, height, "
+          "emission), else a set its name matches, else, when no slot of the file references or names a set, the file's own match by "
+          "name; with none, its own colour, roughness and metalness (glass by name: transmissive). Slots of a "
+          "Multi/Sub-Object are bound one by one and stay in place. .gltf/.glb import with Khronos' KHRglTFImporter "
+          "and keep the materials it builds, as .max merges and USD keep theirs. A file whose "
+          "nodes are in the scene (user property mx_import_source) is skipped. grid_spacing lays the files out on "
+          "an XY grid; None keeps their positions. material_class: OpenPBR_Material, PhysicalMaterial, "
+          "ai_standard_surface, RS_Standard_Material, VRayMtl, CoronaPhysicalMtl, FStorm, FStormPBR, Octane, or "
+          "'keep' (the importer's own). bindings routes slots by material name glob (the longest match wins): "
+          "{'*_lens': 'glass', 'Body*': 'camera_01_body', 'Decal': 'keep'}, a value being a texture set, 'glass', "
+          "'constant' or 'keep'. displacement=True also wires height maps (off by default: an unscaled height map "
+          "can tear a mesh apart). dry_run=True lists each file's importer and texture sets without importing: "
+          "{'plan', 'skipped', 'lod_skipped', 'filtered_out'}. Each imported entry is {'path', 'name', 'importer', "
+          "'nodes', 'materials', 'mtlx', 'warnings'}, each material {'authored', 'authored_class', 'bind' "
+          "(referenced, set, file_set, glass, constant or authored), 'texture_set', 'maps', 'slots' [(node, "
+          "sub-material index or None)], 'reason', 'material' (the Material now in those slots), 'class', 'wired', "
+          "'skipped', 'constants', 'error'?}. Keys: {'imported', 'skipped', 'failed', 'unused_texture_sets', "
+          "'warnings', 'lod_skipped', 'filtered_out'}.");
 }
 
 } // namespace MX_ABI_TAG
