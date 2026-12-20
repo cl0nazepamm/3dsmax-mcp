@@ -379,6 +379,17 @@ if(MCP_MX_PYTHON)
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/mx_build_tag.cmake")
     endif()
     target_include_directories(_mx PRIVATE "${MCP_MX_TAG_DIR}")
+    # smart_import's USD MaterialX reader is Python run inside Max; the module carries its source.
+    set(MCP_MX_USD_MATERIALS "${CMAKE_CURRENT_SOURCE_DIR}/mx/mx_usd_materials.py")
+    set(MCP_MX_USD_MATERIALS_INC "${MCP_MX_TAG_DIR}/mx_usd_materials.inc")
+    add_custom_command(
+        OUTPUT "${MCP_MX_USD_MATERIALS_INC}"
+        COMMAND "${CMAKE_COMMAND}" "-DIN=${MCP_MX_USD_MATERIALS}" "-DOUT=${MCP_MX_USD_MATERIALS_INC}"
+                -DNAME=kUsdMaterialsPy -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/mx_embed_text.cmake"
+        DEPENDS "${MCP_MX_USD_MATERIALS}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/mx_embed_text.cmake"
+        COMMENT "Embedding mx_usd_materials.py")
+    target_sources(_mx PRIVATE "${MCP_MX_USD_MATERIALS_INC}")
+    set_source_files_properties(mx/mx_files.cpp PROPERTIES OBJECT_DEPENDS "${MCP_MX_USD_MATERIALS_INC}")
     set_target_properties(_mx PROPERTIES
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/python"
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/python")

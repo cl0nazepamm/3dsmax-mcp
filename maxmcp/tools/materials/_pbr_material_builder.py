@@ -79,13 +79,14 @@ _PBR_SLOT_CANDIDATES: dict[str, dict[str, list[str]]] = {
         "specular":     ["refl_color_map"],
     },
     # The same OpenPBR_Material (or its PhysicalMaterial fallback), fed by MaterialX OSL nodes.
+    # MaterialX normalmap_float outputs a world-space normal for geometry_normal_map.
     "materialx": {
         "diffuse":      ["base_color_map"],
         "ao":           ["base_color_map"],
         "roughness":    ["specular_roughness_map", "roughness_map"],
         "glossiness":   ["specular_roughness_map", "roughness_map"],
         "metallic":     ["base_metalness_map", "metalness_map"],
-        "normal":       ["bump_map"],
+        "normal":       ["geometry_normal_map", "bump_map"],
         "bump":         ["bump_map"],
         "displacement": ["displacement_map"],
         "opacity":      ["geometry_opacity_map", "cutout_map"],
@@ -432,10 +433,12 @@ def pbr_per_group_lines(
         tex_name = safe_string(fpath.stem)
         if renderer == "materialx":
             is_color = channel in _COLOR_CHANNELS
+            is_linear = not is_color or fpath.suffix.lower() in {".exr", ".hdr"}
             file_name = "tiledimage_vector3.osl" if channel == "normal" else (
                 "tiledimage_color3.osl" if is_color else "tiledimage_float.osl"
             )
-            colorspace = "srgb_texture" if is_color else ""
+            # MaterialX's own name (srgb_texture) reads raw in 3ds Max 2027; OSL texture() takes "sRGB"/"Raw".
+            colorspace = "Raw" if is_linear else "sRGB"
             lines.extend([
                 f'    local {var} = mcp_makeMaterialXOslMap "{file_name}" "{tex_name}"',
                 f'    {var}.file = @"{path_literal}"',
@@ -444,7 +447,8 @@ def pbr_per_group_lines(
             if channel == "normal":
                 lines.append(f"    {var}.default1 = [0.5, 0.5, 1.0]")
         elif renderer == "arnold":
-            color_space = "sRGB" if channel in _COLOR_CHANNELS else "Raw"
+            is_linear = channel not in _COLOR_CHANNELS or fpath.suffix.lower() in {".exr", ".hdr"}
+            color_space = "Raw" if is_linear else "sRGB"
             lines.append(f'    local {var} = ai_image name:"{tex_name}" filename:@"{path_literal}" color_space:"{color_space}"')
         elif is_octane:
             # Leave colorSpace at Octane's default (_OctaneBuildIn_LINEAR_sRGB).
@@ -489,7 +493,7 @@ def pbr_per_group_lines(
             lines.extend([
                 f'    local {uber} = mcp_makeMaterialXOslMap "tiledimage_color3.osl" "{tex_name}"',
                 f'    {uber}.file = @"{path_literal}"',
-                f'    {uber}.file_colorspace = ""',
+                f'    {uber}.file_colorspace = "Raw"',
                 f'    local {out_r} = mcp_makeMaterialXOslMap "extract_color3.osl" "{tex_name}_AO_R"',
                 f"    {out_r}.In_map = {uber}",
                 f"    {out_r}.index = 0",
@@ -633,9 +637,8 @@ def pbr_per_group_lines(
         if renderer == "materialx":
             final_normal = f"g{idx}_normal_node"
             lines.extend([
-                f'    local {final_normal} = mcp_makeMaterialXOslMap "normalmap.osl" "NormalMap"',
+                f'    local {final_normal} = mcp_makeMaterialXOslMap "normalmap_float.osl" "NormalMap"',
                 f"    {final_normal}.In_map = {map_vars['normal']}",
-                f'    {final_normal}.space = "tangent"',
                 f"    {final_normal}.scale = 1.0",
             ])
         elif renderer == "arnold":
@@ -697,17 +700,7 @@ def pbr_per_group_lines(
             add_wire(f"slot_{idx}_bump", "bump", map_vars["bump"], slots["bump"])
     elif "bump" in map_vars:
         if renderer == "materialx":
-            height_node = f"g{idx}_height_to_normal"
-            bump_node = f"g{idx}_bump_node"
-            lines.extend([
-                f'    local {height_node} = mcp_makeMaterialXOslMap "heighttonormal_vector3.osl" "BumpHeightToNormal"',
-                f"    {height_node}.In_map = {map_vars['bump']}",
-                f"    {height_node}.scale = 1.0",
-                f'    local {bump_node} = mcp_makeMaterialXOslMap "normalmap.osl" "BumpNormalMap"',
-                f"    {bump_node}.In_map = {height_node}",
-                f'    {bump_node}.space = "tangent"',
-                f"    {bump_node}.scale = 1.0",
-            ])
+            bump_node = map_vars["bump"]
         elif renderer == "arnold":
             bump_node = f"g{idx}_bump_node"
             lines.extend([
