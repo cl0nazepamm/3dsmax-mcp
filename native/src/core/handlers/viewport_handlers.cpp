@@ -483,6 +483,34 @@ private:
     bool changed_ = false;
 };
 
+// Hides everything but the subject for the length of a capture.
+class OthersHidden {
+public:
+    OthersHidden(Interface* ip, const std::vector<INode*>& scene, const std::vector<INode*>& subject)
+        : ip_(ip), needSave_(GetSaveRequiredFlag()), needBackup_(GetAutoBackupSaveRequiredFlag()) {
+        const std::unordered_set<INode*> shown(subject.begin(), subject.end());
+        for (INode* node : scene) {
+            if (!node || shown.count(node) || node->IsHidden()) continue;
+            hidden_.push_back(node);
+            node->Hide(TRUE);
+        }
+    }
+    OthersHidden(const OthersHidden&) = delete;
+    OthersHidden& operator=(const OthersHidden&) = delete;
+    ~OthersHidden() {
+        for (INode* node : hidden_) {
+            try { node->Hide(FALSE); } catch (...) {}
+        }
+        SetSaveRequiredFlag(needSave_, needBackup_);
+        try { ip_->RedrawViews(ip_->GetTime()); } catch (...) {}
+    }
+
+private:
+    Interface* ip_;
+    BOOL needSave_, needBackup_;
+    std::vector<INode*> hidden_;
+};
+
 class MultiViewStateGuard {
 public:
     MultiViewStateGuard(
@@ -771,45 +799,45 @@ std::string NativeHandlers::CaptureMultiViewMainThread(const std::string& params
     CollectNodes(ip->GetRootNode(), sceneNodes);
 
     INode* framedRoot = nullptr;
-    std::string framedRootName;
+    std::vector<std::string> framedRootNames;
     Box3 framedBounds;
     framedBounds.Init();
     std::vector<INode*> framedNodes;
 
-    if (p.contains("frame_root")) {
-        const auto frameRootIt = p.find("frame_root");
-        if (frameRootIt->type() != json::value_t::string) {
-            throw std::runtime_error("frame_root must be a string");
+    // frame_root names one hierarchy to frame, frame_names several.
+    if (p.contains("frame_root") || p.contains("frame_names")) {
+        const bool several = p.contains("frame_names");
+        const std::string field = several ? "frame_names" : "frame_root";
+        const json asked = several ? p.at(field) : json::array({p.at(field)});
+        if (asked.type() != json::value_t::array || asked.empty())
+            throw std::runtime_error("frame_names must be a list of names");
+        for (const json& name : asked) {
+            if (name.type() != json::value_t::string || name.get<std::string>().empty())
+                throw std::runtime_error(field + " takes the name of an object");
+            const std::string requestedRoot = name.get<std::string>();
+            const std::vector<INode*> matches = CollectNodesByName(requestedRoot);
+            if (matches.empty()) throw std::runtime_error(field + " not found: " + requestedRoot);
+            if (matches.size() != 1)
+                throw std::runtime_error(field + " must resolve to exactly one node: " + requestedRoot + " matched " +
+                                         std::to_string(matches.size()));
+            if (framedRoot == nullptr) framedRoot = matches.front();
+            framedRootNames.push_back(WideToUtf8(matches.front()->GetName()));
+            std::vector<INode*> subtree;
+            CollectNodeAndDescendants(matches.front(), subtree);
+            for (INode* node : subtree)
+                if (std::find(framedNodes.begin(), framedNodes.end(), node) == framedNodes.end()) framedNodes.push_back(node);
         }
-        const std::string requestedRoot = frameRootIt->get<std::string>();
-        if (requestedRoot.empty()) {
-            throw std::runtime_error("frame_root must not be empty");
-        }
-
-        const std::vector<INode*> matches =
-            CollectNodesByName(requestedRoot);
-        if (matches.empty()) {
-            throw std::runtime_error(
-                "frame_root not found: " + requestedRoot);
-        }
-        if (matches.size() != 1) {
-            throw std::runtime_error(
-                "frame_root must resolve to exactly one node: " +
-                requestedRoot + " matched " +
-                std::to_string(matches.size()));
-        }
-
-        framedRoot = matches.front();
-        framedRootName = WideToUtf8(framedRoot->GetName());
-        CollectNodeAndDescendants(framedRoot, framedNodes);
         framedBounds = RenderableSubtreeWorldBounds(framedNodes, t);
         if (!IsFiniteBox(framedBounds)) {
-            throw std::runtime_error(
-                "frame_root subtree has no visible renderable geometry "
-                "or shape bounds: " +
-                requestedRoot);
+            std::string names;
+            for (const std::string& name : framedRootNames) names += (names.empty() ? "" : ", ") + name;
+            throw std::runtime_error(field + " has no visible renderable geometry or shape bounds: " + names);
         }
     }
+
+    const bool isolate = p.value("isolate", false);
+    if (isolate && framedRoot == nullptr)
+        throw std::runtime_error("isolate shows the objects a capture is framed on alone: name them in frame_root or frame_names");
 
     // A strip's subject can move, so an aimed strip frames everything it
     // covers over the strip's frames, not just where it is now. Bounds are
@@ -843,6 +871,8 @@ std::string NativeHandlers::CaptureMultiViewMainThread(const std::string& params
             framedNodes.begin(), framedNodes.end());
         stateGuard->PrepareFramedCapture(framedNodeSet);
     }
+    std::unique_ptr<OthersHidden> othersHidden;
+    if (isolate && agent) othersHidden = std::make_unique<OthersHidden>(ip, sceneNodes, framedNodes);
     // After the view guards, so it unwinds first and they redraw at the
     // user's frame.
     TimeGuard timeGuard(ip);
@@ -875,7 +905,7 @@ std::string NativeHandlers::CaptureMultiViewMainThread(const std::string& params
                     config["eye"]={view.direction.x*1000.0f, view.direction.y*1000.0f, view.direction.z*1000.0f};
                     config["target"]={0.0f, 0.0f, 0.0f};
                 }
-                if(framedRoot) config["frame_names"]={framedRootName};
+                if(framedRoot) config["frame_names"]=framedRootNames;
                 McpHost::AgentViewport::Configure(config);
                 if (stripFramed) FrameView(McpHost::AgentViewport::Get(), stripBounds, 1.15f);
             }
@@ -964,6 +994,7 @@ std::string NativeHandlers::CaptureMultiViewMainThread(const std::string& params
     // Keep the state mutation window short. The guards remain armed for
     // every exceptional exit and Restore is idempotent.
     timeGuard.Restore();
+    othersHidden.reset();
     if(stateGuard) stateGuard->Restore();
     if(agentState) { McpHost::AgentViewport::RestoreCamera(*agentState); agentState.reset(); }
 
@@ -1063,9 +1094,9 @@ std::string NativeHandlers::CaptureMultiViewMainThread(const std::string& params
         result["agent_views"]=agentViews;
         result["restored_agent_viewport"]=McpHost::AgentViewport::Snapshot();
     }
-    result["isolation_applied"]=framedRoot!=nullptr && !agent;
-    result["framed_root"] =
-        framedRoot != nullptr ? json(framedRootName) : json(nullptr);
+    result["isolation_applied"]=framedRoot!=nullptr && (!agent || isolate);
+    result["framed_root"] = framedRoot != nullptr ? json(framedRootNames.front()) : json(nullptr);
+    if (p.contains("frame_names")) result["framed_names"] = framedRootNames;
     if (strip) {
         result["frames"] = stripFrames;
         result["restored_frame"] = timeGuard.Original() / GetTicksPerFrame();

@@ -98,6 +98,7 @@ std::string NativeHandlers::SceneInfo(const std::string& params, MCPBridgeGUP* g
             INode* n = matched[i];
             json obj;
             obj["name"] = WideToUtf8(n->GetName());
+            obj["handle"] = NodeHandle(n);
             obj["class"] = NodeClassName(n);
             obj["position"] = NodePosition(n, t);
             INode* parent = n->GetParentNode();
@@ -129,6 +130,7 @@ std::string NativeHandlers::Selection(const std::string& params, MCPBridgeGUP* g
             INode* n = ip->GetSelNode(i);
             json obj;
             obj["name"] = WideToUtf8(n->GetName());
+            obj["handle"] = NodeHandle(n);
             obj["class"] = NodeClassName(n);
             obj["position"] = NodePosition(n, t);
             obj["wirecolor"] = NodeWireColor(n);
@@ -249,6 +251,7 @@ std::string NativeHandlers::SelectionSnapshot(const std::string& params, MCPBrid
             INode* n = ip->GetSelNode(i);
             json obj;
             obj["name"] = WideToUtf8(n->GetName());
+            obj["handle"] = NodeHandle(n);
             obj["class"] = NodeClassName(n);
 
             // Parent
@@ -357,6 +360,7 @@ std::string NativeHandlers::FindClassInstances(const std::string& params, MCPBri
                 if ((int)instances.size() < limit) {
                     json obj;
                     obj["name"] = WideToUtf8(n->GetName());
+                    obj["handle"] = NodeHandle(n);
                     obj["position"] = NodePosition(n, t);
                     obj["isHidden"] = (bool)n->IsHidden();
                     obj["layer"] = NodeLayerName(n);
@@ -377,6 +381,7 @@ std::string NativeHandlers::FindClassInstances(const std::string& params, MCPBri
 static json BuildHierarchy(INode* node, TimeValue t, int depth, int maxDepth) {
     json obj;
     obj["name"] = WideToUtf8(node->GetName());
+    obj["handle"] = NodeHandle(node);
     obj["class"] = NodeClassName(node);
 
     if (depth < maxDepth) {

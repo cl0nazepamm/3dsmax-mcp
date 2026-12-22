@@ -1,4 +1,5 @@
 #include "mcp_bridge/native_handlers.h"
+#include "mcp_bridge/script_hold.h"
 #include "mcp_bridge/handler_helpers.h"
 #include "mcp_bridge/core_bridge.h"
 
@@ -746,7 +747,7 @@ std::string NativeHandlers::ManageSelectionSets(const std::string& params, MCPBr
                 INode* node = mgr->GetNamedSelSetItem(foundIdx, j);
                 if (node) ip->SelectNode(node, FALSE);
             }
-            ip->RedrawViews(ip->GetTime());
+            ScriptHold::Redraw(ip->GetTime());
 
             json result;
             result["selected"] = setName;

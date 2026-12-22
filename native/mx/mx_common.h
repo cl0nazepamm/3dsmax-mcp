@@ -56,6 +56,7 @@
 
 #include "mcp_bridge/handler_helpers.h"
 #include "mcp_bridge/modifier_helpers.h"
+#include "mcp_bridge/scene_color.h"
 #include <istdplug.h>
 #include "mx_build_tag.h"
 
@@ -108,6 +109,9 @@ std::string Join(const std::vector<std::string>& names, size_t limit = 16);
 // "a float", "an int".
 std::string WithArticle(const std::string& noun);
 std::string TypeNameOf(nb::handle value);
+// The scene object a pymxs value wraps, or null.
+Animatable* FromPymxs(nb::handle value);
+bool IsPymxsColor(nb::handle value);  // rt.color(255, 0, 0)
 std::string ReprOf(nb::handle value);
 
 // ── Time ─────────────────────────────────────────────────────────
@@ -169,6 +173,13 @@ inline bool IsSequence(nb::handle v) { return nb::isinstance<nb::list>(v) || nb:
 
 std::vector<float> Floats(nb::handle value, size_t lo, size_t hi, const std::string& what);
 Point3 ToPoint3(nb::handle value, const std::string& what);
+// (r, g, b[, a]) as 0-1 floats, or "#rrggbb", as they are given: a screen color (wires, layers).
+std::vector<float> ColorFloats(nb::handle value, const std::string& what);
+// The same for a color parameter, which is scene-linear: "#rrggbb" is converted from the screen's space.
+std::vector<float> SceneColorFloats(nb::handle value, const std::string& what);
+// Undoable inside a script's step, where 3ds Max records neither itself.
+void SetHidden(INode* node, bool hidden);
+void SetMtlName(MtlBase* base, const std::string& name);
 
 // ── Value types (mx_values.cpp) ──────────────────────────────────
 // Point3, Box, Matrix and Color are Python classes of _mx: tuples with names
@@ -187,6 +198,14 @@ nb::object MakeColor(float r, float g, float b);
 inline nb::object FromPoint3(const Point3& p) { return MakePoint3(p); }
 // Four rows of (x, y, z): the X, Y and Z axes, then the position.
 Matrix3 ToMatrix3(nb::handle value, const std::string& what);
+
+// A point on a surface under a ray (the class is bound in mx_viewport.cpp).
+struct Hit {
+    Node node;
+    nb::object point;
+    nb::object normal;
+    double distance = 0;
+};
 
 struct AsPoint { Point3 p; };
 struct AsBox { Box3 box; };
@@ -346,7 +365,16 @@ std::vector<std::string> ClassNames(std::initializer_list<SClass_ID> supers);
 std::vector<ModifierRef> NodeModifiers(const Node& n);
 ModifierRef AddModifier(const Node& n, const std::string& cls, const std::string& name, nb::kwargs params);
 std::optional<MaterialRef> NodeMaterial(const Node& n);
-void SetNodeMaterial(const Node& n, std::optional<MaterialRef> material);
+void SetNodeMaterial(const Node& n, nb::handle material);
+// The material `value` names: a Material, the name of one in the scene, a color
+// ("#rrggbb" or (r, g, b): a PhysicalMaterial of that color), or None.
+Mtl* MaterialOf(nb::handle value);
+// Moves the node to a layer: a Layer or a layer name, made when no layer has it (mx_organize.cpp).
+void SetNodeLayer(const Node& n, nb::handle layer);
+// Moves the node by a world offset (mx_nodes.cpp).
+void MoveBy(INode* node, const Point3& offset);
+// A viewport (wireframe) color out of (r, g, b), each 0-1, or "#rrggbb".
+DWORD ToWireColor(nb::handle value, const std::string& what);
 
 // ── Bridge handlers (mx_native.cpp) ──────────────────────────────
 
@@ -425,6 +453,7 @@ void BindOrganize(nb::module_& m);     // mx_organize.cpp
 void BindViewport(nb::module_& m);     // mx_viewport.cpp
 void BindFiles(nb::module_& m);        // mx_files.cpp
 void BindMesh(nb::module_& m);         // mx_mesh.cpp
+void BindOverlay(nb::module_& m);      // mx_overlay.cpp
 void BindSolids(nb::module_& m);       // mx_solids.cpp
 void BindCurves(nb::module_& m);       // mx_curves.cpp
 void BindRendering(nb::module_& m);    // mx_render.cpp
@@ -480,7 +509,7 @@ MX_VALUE_CASTER(AsColor, "_mx.Color", mx::MakeColor(v.r, v.g, v.b))
 MX_RESULT_CASTER(PointObject, "_mx.Point3")
 MX_ARG_CASTER(PointArg, "_mx.Point3")
 MX_ARG_CASTER(MatrixArg, "_mx.Matrix")
-MX_ARG_CASTER(ColorArg, "_mx.Color")
+MX_ARG_CASTER(ColorArg, "_mx.Color | str")
 MX_ARG_CASTER(ScaleArg, "_mx.Point3 | float")
 MX_ARG_CASTER(NodeArg, "_mx.Node | str | int")
 MX_ARG_CASTER(NodesArg, "_mx.Node | str | collections.abc.Sequence[_mx.Node | str]")
@@ -515,3 +544,7 @@ MX_ARG_CASTER(NodesOrNone, "_mx.Node | str | collections.abc.Sequence[_mx.Node |
 // signature gets its "| None" from that.
 MX_ARG_TYPE(PointOrNone, "_mx.Point3")
 MX_ARG_TYPE(BoxOrNone, "_mx.Box")
+// A layer, or its name (mx_organize.cpp).
+MX_ARG_TYPE(LayerArg, "_mx.Layer | str")
+// What MaterialOf takes.
+MX_ARG_TYPE(MaterialArg, "_mx.Material | str | _mx.Color")

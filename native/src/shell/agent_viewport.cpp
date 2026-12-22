@@ -909,8 +909,9 @@ void Open(const json& p) {
     const int width=static_cast<int>(Number(p,"width",1000,320,4096));
     const int height=static_cast<int>(Number(p,"height",740,240,4096));
     const bool startMinimized=p.value("start_minimized",false);
+    // A reset, a file open or a layout change leaves the panel without its view: start a fresh one.
+    if (Panel() && !View()) Shutdown(false);
     if (Panel()) {
-        if(!View()) throw std::runtime_error("Agent viewport layout changed. Release it before opening a fresh one.");
         SetMinimized(startMinimized);
         if(!startMinimized) Redraw();
         return;

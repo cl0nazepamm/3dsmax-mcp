@@ -2,7 +2,7 @@
 
 3ds Max for agents, bound from the SDK: the scene's nodes, parameters, modifiers, materials and animation, and modeling, viewport, file and plugin work on them. Lights, cameras and renders are mx.render_setup, the same on every renderer.
 
-Build `v2_0_1`, 3ds Max SDK 2027.
+Build `b20261222180713`, 3ds Max SDK 2027.
 
 ## Collections
 
@@ -70,12 +70,12 @@ The macroscripts of this 3ds Max session. macros['SmartIsolate'] is one by name,
 
 ### materials
 
-The materials assigned to scene nodes. materials['Brick'] is one by name, materials('Brick*') lists by wildcard, and materials.new('PhysicalMaterial', 'Red', base_color=(0.8, 0.1, 0.1)) creates one; a new material is in the collection once a node uses it (node.material = mat).
+The scene's materials: those nodes wear, and those made with new(), on a node or not, until another scene is loaded. materials['Brick'] is one by name, materials('Brick*') lists by wildcard, and materials.new('PhysicalMaterial', 'Red', base_color=(0.8, 0.1, 0.1)) creates one; node.material = 'Red' puts it on a node.
 
-- `materials(pattern: str | None = None) -> list[_mx.Material]`: Materials assigned to scene nodes, or those a wildcard name matches: materials('Brick*').
+- `materials(pattern: str | None = None) -> list[_mx.Material]`: The scene's materials, or those a wildcard name matches: materials('Brick*').
 - `materials[key: str] -> _mx.Material`: The item of that key; NotFound or Ambiguous otherwise. `key in materials`, `len(materials)` and `for item in materials` work as on a list.
 - `.get(key: str) -> _mx.Material | None`: The item [key] gives, or None when there is none; a key several items share is still Ambiguous.
-- `.new(cls: str = 'PhysicalMaterial', name: str = '', **params) -> _mx.Material`: Create a material with parameters: materials.new('PhysicalMaterial', 'Red', base_color=(0.8, 0.1, 0.1)).
+- `.new(cls: str = 'PhysicalMaterial', name: str = '', **params) -> _mx.Material`: Create a material with parameters: materials.new('PhysicalMaterial', 'Red', base_color=(0.8, 0.1, 0.1)). materials.new('Gold'), a word that is no class, is a...
 
 ### nodes
 
@@ -84,7 +84,7 @@ The scene's nodes. nodes['Ball'] is one by name, handle or Node; nodes('Wall*', 
 - `nodes(pattern: str | None = None, cls: str | None = None, layer: str | None = None, roots_only: bool = False, uses: str | None = None, **props) -> list[_mx.Node]`: Nodes matching every filter, all of them without one: nodes('Wall*', cls='Box', layer='Walls', uses='TurboSmooth', hidden=False, height=50). Keywords compare...
 - `nodes[key: _mx.Node | str | int] -> _mx.Node`: The item of that key; NotFound or Ambiguous otherwise. `key in nodes`, `len(nodes)` and `for item in nodes` work as on a list.
 - `.get(key: _mx.Node | str | int) -> _mx.Node | None`: The item [key] gives, or None when there is none; a key several items share is still Ambiguous.
-- `.new(cls: str, name: str = '', pos: _mx.Point3 | None = None, **params) -> _mx.Node`: Create an object (geometry, shape, helper, light, camera) with parameters: nodes.new('Sphere', 'Ball', pos=(0, 0, 10), radius=10, segs=32).
+- `.new(cls: str, name: str = '', pos: _mx.Point3 | None = None, rot: _mx.Point3 | None = None, scale: _mx.Point3 | float | None = None, parent: _mx.Node | str | int | None = None, layer: _mx.Layer | str | None = None, material: _mx.Material | str | _mx.Color | None = None, color: _mx.Color | str | None = None, **params) -> _mx.Node`: Create an object (geometry, shape, helper, light, camera) with parameters: nodes.new('Sphere', 'Ball', pos=(0, 0, 10), radius=10, segs=32). pos (the pivot),...
 - `.remove(nodes: _mx.Node | str | collections.abc.Sequence[_mx.Node | str]) -> None`: Delete a node or a list of nodes; an empty list deletes nothing.
 
 ### plugins
@@ -185,13 +185,13 @@ Persistent scene edits after a Mark (or its seq), oldest first; selection change
 
 Classes whose parameters take nodes, materials, texmaps or other references: [{'class', 'superclass', 'accepts': {kind: [parameter names]}}], kind being node, material, texturemap, object or ref_target: class_relationships('*Scatter*', superclass='geometry').
 
-### `contacts(nodes: _mx.Node | str | collections.abc.Sequence[_mx.Node | str], against: _mx.Node | str | collections.abc.Sequence[_mx.Node | str] | None = None, tolerance: float = 0.0, near_gap: float = 0.0, include_separate: bool = False) -> dict`
+### `contacts(nodes: _mx.Node | str | collections.abc.Sequence[_mx.Node | str], against: _mx.Node | str | collections.abc.Sequence[_mx.Node | str] | None = None, tolerance: float = 0.0, near_gap: float = 0.0, include_separate: bool = False, max_faces: int = 0, time_budget: float = 0.0, max_pairs: int = 5000) -> dict`
 
-Evaluated meshes that penetrate, intersect, touch or nearly touch, worst first: contacts(legs, against=[floor, seat]) checks each leg against those only. tolerance and near_gap default to 0.1 mm and 10 mm in scene units; depth is a lower and gap an upper bound, both from vertices. Nodes without a mesh are listed in 'skipped'. pairs are {'a', 'b', 'status', 'depth', 'gap', ...} and summary counts them by status. Keys: {'tolerance', 'near_gap', 'summary', 'pairs', 'open_meshes', 'skipped'}.
+Evaluated meshes that penetrate, intersect, touch or nearly touch, worst first: contacts(legs, against=[floor, seat]) checks each leg against those only. tolerance and near_gap default to 0.1 mm and 10 mm in scene units; depth is a lower and gap an upper bound, both from vertices. Nodes without a mesh are listed in 'skipped', and with max_faces those with more. Parts set against each other are touching, not intersecting. time_budget (seconds) stops the measuring, fewest faces first: 'complete' is then False and the pairs beyond it are unchecked. pairs are {'a', 'b', 'status', 'depth', 'gap', 'coplanar_faces', ...}, the last the faces that lie in a face of the other looking the same way and flicker; summary counts them by status. Keys: {'tolerance', 'near_gap', 'summary', 'pairs', 'open_meshes', 'skipped', 'candidate_pairs', 'complete'}.
 
-### `create_mesh(name: str, verts: collections.abc.Sequence[_mx.Point3], faces: collections.abc.Sequence[collections.abc.Sequence[int]]) -> _mx.Node`
+### `create_mesh(name: str, verts: collections.abc.Sequence[_mx.Point3], faces: collections.abc.Sequence[collections.abc.Sequence[int]], uvs: collections.abc.Sequence[collections.abc.Sequence[float]] | float | None = None, smooth: float = 0.0, material_ids: collections.abc.Sequence[int] | None = None, weld: float | None = None) -> _mx.Node`
 
-Create an Editable Poly from world vertices and polygons of 1-based vertex IDs, counterclockwise seen from outside, as one undo step: create_mesh('Tri', [(0, 0, 0), (10, 0, 0), (0, 10, 0)], [(1, 2, 3)]).
+Create an Editable Poly from world vertices and polygons of 1-based vertex IDs, counterclockwise seen from outside, as one undo step: create_mesh('Tri', [(0, 0, 0), (10, 0, 0), (0, 10, 0)], [(1, 2, 3)]). uvs holds one (u, v) per vertex or per face corner, or is the size in scene units one repeat of a texture covers (box projection); smooth is the angle in degrees up to which neighbouring faces shade as one surface; material_ids holds one 1-based ID per face; weld joins points that close. Faces wound against their neighbours are turned round. Up to a million faces.
 
 ### `curve_create(definition: dict[str, dict | float | str], name: str = '', parameters: dict[str, float] | None = None) -> _mx.Node`
 
@@ -273,6 +273,10 @@ Validate, then apply node edits as one undo step, all or nothing: patch([{'op': 
 
 Patch several objects in one guarded undo step: plugin_patch([(s1, {'multiplier': 2}), (s2, {'size': 5})]). properties lists {'owner', 'name', 'before', 'value'} per edit. Keys: {'status', 'verification', 'transaction', 'properties'}.
 
+### `raycast(origin: _mx.Point3, direction: _mx.Point3, nodes: _mx.Node | str | collections.abc.Sequence[_mx.Node | str] | None = None, max_distance: float = 0.0) -> _mx.Hit | None`
+
+The first surface a ray meets as a Hit (node, point, normal, distance), or None: raycast((0, 0, 100), (0, 0, -1), floor). Evaluated meshes, both sides of a face, the normal toward the origin; without nodes, all visible geometry.
+
 ### `redraw() -> None`
 
 Redraw the viewports.
@@ -296,6 +300,10 @@ Node by '/Parent/Child' path, name, handle or Node, or by a {'handle', 'name', '
 ### `save() -> str`
 
 Save the scene to its own file and return the path; an untitled scene raises (never Save As).
+
+### `scene_color(color: _mx.Color | str) -> _mx.Color`
+
+What a '#rrggbb' screen color becomes in a color parameter: its scene-linear (r, g, b), for arithmetic on it. Numbers come back as they are.
 
 ### `scene_file() -> str | None`
 
@@ -518,9 +526,9 @@ A group: a Node whose members move with it. groups['Chairs'] is an existing one,
 
 ### Hit
 
-A pick on the evaluated surface (after modifiers, not the editable base): node, point, normal, distance.
+Where a pick or raycast() met the evaluated surface (after modifiers, not the editable base): node, point, normal, distance.
 
-- `.distance` (float): Distance from the eye along the ray.
+- `.distance` (float): Distance along the ray, from the eye or raycast's origin.
 - `.node` (_mx.Node): The node hit.
 - `.normal` (_mx.Point3): World surface normal (x, y, z).
 - `.point` (_mx.Point3): World hit point (x, y, z).
@@ -668,10 +676,12 @@ A scene node, held by handle; NotFound once deleted.
 - `.bbox` (_mx.Box | None): World bounding box ((min), (max)) of the evaluated geometry, or None.
 - `.boolean(operands: _mx.Node | str | collections.abc.Sequence[_mx.Node | str] | None = None, operation: str = 'subtract', *, cutters: collections.abc.Sequence[dict[str, str | int | float | _mx.Point3]] | None = None, repeat: dict[str, int | float | str] | None = None, operations: collections.abc.Sequence[str] | None = None, option: str = '', method: str | None = None, voxel_size: float | None = None, live: bool = False, use_operand_material: bool = True, new_modifier: bool = False, modifier_name: str = '') -> _mx.Boolean`: Cut or fuse with a Boolean modifier and return it: wall.boolean(['Door', 'Window']) subtracts both. operation: union, subtract, intersect, merge, attach, ins...
 - `.boolean_modifier` (_mx.Boolean | None): The topmost Boolean modifier on the stack, or None.
+- `.center` (_mx.Point3 | None): World center of the bounding box, or None.
 - `.children` (list[_mx.Node]): The nodes parented to this one, one level down.
 - `.class_info` (_mx.ClassInfo): The object's class as a ClassInfo (a node's: its base object's): x.class_info.describe() lists what the class takes, x.class_info.plugin the DLL it comes from.
 - `.class_name` (str): Class of the base object: Sphere, Editable_Poly, ...
 - `.clone(mode: str = 'copy', name: str = '', offset: _mx.Point3 | None = None) -> _mx.Node`: Copy, instance or reference the node (and its children), moved by offset.
+- `.color` (_mx.Color, settable): The object's viewport (wireframe) color, (r, g, b) 0-1 or '#rrggbb'; a material is what renders: node.material = '#ff0000'.
 - `.conform_verts(target: _mx.Node | str | int, indices: collections.abc.Sequence[int] | None = None, *, axes: str = 'xyz', axis: str = '', strength: float = 1.0, spline: int = 1, convert: bool = False) -> tuple[int, int]`: Pull base vertices onto a spline (closest point on spline number `spline`) or a surface (ray along axis: x/y/z both ways, +x/-x/... one way, default z); axes...
 - `.convert_to_poly() -> _mx.Poly`: Collapse the modifier stack into an Editable Poly (MAXScript convertToPoly) as one undo step; returns node.poly.
 - `.convert_to_spline() -> None`: Collapse a shape to an editable spline (convertToSplineShape), discarding its modifier stack.
@@ -680,6 +690,8 @@ A scene node, held by handle; NotFound once deleted.
 - `.curve_update(parameters: dict[str, float], *, expected: str | None = None) -> dict`: Change curve_model parameters in place, keeping placement, materials and modifiers: node.curve_update({'bow': 6}, expected=node.curve_model()['model_token'])...
 - `.delete() -> None`: Delete the node.
 - `.dependents` (list[_mx.Node]): Nodes whose references reach this one directly: constraint, look-at and skin users.
+- `.dimensions` (_mx.Point3 | None, settable): The same as size.
+- `.drop(onto: _mx.Node | str | collections.abc.Sequence[_mx.Node | str] | None = None, gap: float = 0.0) -> _mx.Node`: Move the node straight down until its surface rests on what is under it, and return the node it landed on: vase.drop(table). onto limits it to those nodes; w...
 - `.exists` (bool): False once the node is deleted.
 - `.faces() -> list[tuple[int, int, int]]`: Triangles of the evaluated mesh as 1-based vertex IDs into verts(): create_mesh('Copy', n.verts(), n.faces()) copies it.
 - `.get_verts(indices: collections.abc.Sequence[int] | None = None, *, bbox: _mx.Box | None = None, near: _mx.Point3 | None = None, radius: float = 0.0, convert: bool = False) -> dict[int, _mx.Point3]`: World positions of the Editable Poly base's vertices as {index: (x, y, z)}, 1-based; filter by indices, bbox=((min), (max)) and near=(x, y, z) with radius. c...
@@ -690,31 +702,41 @@ A scene node, held by handle; NotFound once deleted.
 - `.instances` (list[_mx.Node]): Nodes sharing this node's object (instances and references), itself included: instanced when len > 1.
 - `.interface(name: str) -> _mx.Interface`: A mixin interface of the node by name: node.interface('INodeBakeProperties').
 - `.interfaces` (list[_mx.Interface]): Mixin interfaces of the node itself.
-- `.layer` (_mx.Layer, settable): The node's layer; assign a Layer or a layer name to move it: node.layer = 'Walls'.
+- `.layer` (_mx.Layer, settable): The node's layer; assign a Layer or a layer name to move it there: node.layer = 'Walls' makes the layer when there is none of that name.
+- `.location` (_mx.Point3, settable): The same as pos.
 - `.loft_mesh` (_mx.LoftMesh | None): The node's parametric loft definition (LoftMesh), or None.
 - `.look_at(target: _mx.Point3, up: _mx.Point3 | None = None) -> None`: Turn the node so its -Z axis, the way cameras and lights look, points at a world point: cam.look_at((0, 0, 100)). Position and scale stay; up defaults to wor...
-- `.material` (_mx.Material | None, settable): The node's material, or None.
+- `.material` (_mx.Material | None, settable): The node's material, or None. Assign a Material, the name of one in the scene, or a color, '#ff0000' or (1, 0, 0), for a PhysicalMaterial of that color.
+- `.max` (_mx.Point3 | None): The bounding box's highest corner, or None.
 - `.mesh_counts` (tuple[int, int] | None): (vertices, faces) of the evaluated, triangulated mesh, or None.
 - `.mesh_qa(limit: int = 12, area_epsilon: float = 0.0) -> dict`: Topology report of the evaluated mesh: boundary, non-manifold and winding-conflict edges, degenerate and duplicate triangles, isolated vertices and edge-conn...
+- `.min` (_mx.Point3 | None): The bounding box's lowest corner, or None.
 - `.modifiers` (list[_mx.Modifier]): Modifier stack, top first.
+- `.move(offset: _mx.Point3) -> None`: Overloaded function.
 - `.move_verts(offset: _mx.Point3, indices: collections.abc.Sequence[int] | None = None, *, falloff: float = 0.0, convert: bool = False) -> tuple[int, int]`: Move base vertices (all by default) by a world offset; falloff > 0 drags neighbours within that distance with (1 - d/falloff)^2 weight. Returns (moved, soft_...
 - `.name` (str, settable): The node's name; assigning renames it. Names need not be unique: hold the node, or its handle.
 - `.orientation() -> dict`: World orientation: pivot, unit local axes (x, y, z), matrix rows, bbox center and size, pivot_to_center. Keys: {'pivot', 'axes', 'matrix', 'center', 'size',...
 - `.params` (_mx.Params): The base object's parameters: node.params.radius = 10.
-- `.parent` (_mx.Node | None, settable): Parent node or None; reparenting keeps the world transform.
+- `.parent` (_mx.Node | None, settable): Parent node or None; assign a Node or a name. Reparenting keeps the world transform.
 - `.path` (str): Hierarchy path from the scene root, '/Rig/Camera'; '/' in a name is written '~1' and '~' is '~0'.
 - `.poly` (_mx.Poly): The Editable Poly base cage beneath the modifiers (Poly), for component IDs and edits; BadParam for other bases.
 - `.pos` (_mx.Point3, settable): World position of the pivot (x, y, z).
+- `.position` (_mx.Point3, settable): The same as pos.
 - `.references(depth: int = 3) -> dict`: Reference tree below the node: {'class', 'superclass', 'name', 'references': [{'index', ...}]}; 'references' holds the entries below while depth lasts and 'r...
 - `.rot` (_mx.Point3, settable): Rotation track as Euler degrees (x, y, z), relative to the parent; keeps winding past 360.
+- `.rotate(angles: _mx.Point3) -> None`: Overloaded function.
+- `.rotation` (_mx.Point3, settable): The same as rot, in degrees.
 - `.scale` (_mx.Point3, settable): Scale track (x, y, z), or one number for all axes.
 - `.selected` (bool, settable): Whether the node is selected; setting it adds to or removes from the selection.
 - `.set_verts(positions: dict, *, convert: bool = False) -> int`: Place base vertices at world positions: node.set_verts({1: (0, 0, 10), 4: (5, 0, 10)}); returns how many.
+- `.size` (_mx.Point3 | None, settable): World size (x, y, z) of the bounding box, or None. Setting it scales the node about its pivot; the object's own parameters (node.width, node.radius) keep a s...
 - `.splines` (list[_mx.Spline]): The splines of an editable spline base (SplineShape or Line).
 - `.track(path: str) -> _mx.Track`: Transform track: 'pos', 'pos.x'..'pos.z', 'rot.x'..'rot.z' (degrees), 'scale'.
 - `.tracks(filter: str | None = None, depth: int = 6) -> list[_mx.Track]`: Every animatable track under the node as sub-anim path tracks, filtered by a substring of the path or controller class: node.tracks('radius').
 - `.transform` (_mx.Matrix, settable): World matrix as four rows of (x, y, z): the node's X, Y and Z axes, then its position. Setting it raises when a controller keeps part of the transform.
 - `.verts(world: bool = True) -> list[_mx.Point3]`: Vertex positions of the evaluated, triangulated mesh (after modifiers), world space unless world=False; its IDs are not the cage's.
+- `.visible` (bool, settable): The opposite of hidden.
+- `.wirecolor` (_mx.Color, settable): The same as color.
 - `.wires(depth: int = 8) -> list[dict]`: The node's wired tracks: [{track, controller, driven, driver, two_way, links: [{param, node, expression}]}].
 
 ### Object
@@ -743,7 +765,7 @@ A Boolean operand (a snapshot): index, name, kind, operation, option, disabled.
 
 ### Params
 
-Parameters by name: p.radius, p['radius'] = 10. Angles in degrees, percentages 0-100, colors 0-1, named choices by name (p.BendAxis = 'x'), gizmos as {'position', 'rotation', 'scale'}. p.describe() lists them with ranges and choices.
+Parameters by name: p.radius, p['radius'] = 10, p.outer_amount for outerAmount. Angles in degrees, type percent 0-100, float as stored, colors 0-1 or '#rrggbb', named choices by name (p.BendAxis = 'x'), gizmos as {'position', 'rotation', 'scale'}. p.describe() lists them with ranges and choices.
 
 - `.describe(query: str = '') -> list[str]`: One line per parameter: name, type, value, range, {named choices}, "UI label", +anim; subanims (gizmo, center) and MAXScript properties after. query filters...
 - `.info(query: str = '') -> list[dict]`: describe() as a list of dicts. Each has name, type and source (paramblock2, subanim or maxscript), and where they apply value, default, range, choices (with...
@@ -930,5 +952,5 @@ A viewport, resolved on every call: the user's active view, or the AGENT VIEWPOR
 
 ## Values
 
-- `BUILD` = 'v2_0_1'
+- `BUILD` = 'b20261222180713'
 - `MAX_VERSION` = 2027

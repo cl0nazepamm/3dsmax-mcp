@@ -1,5 +1,6 @@
 // Names, time, node identity and value conversion shared by every binding.
 #include "mx_common.h"
+#include "mcp_bridge/param_codec.h"
 
 #include <iInstanceMgr.h>
 
@@ -113,8 +114,32 @@ std::string ClassOf(INode* node) {
     return base ? HandlerHelpers::MaxScriptVisibleClassName(base) : std::string("Unknown");
 }
 
+// What a pymxs value (rt.getNodeByName("Box001"), rt.PhysicalMaterial()) stands for in the scene, or null. Its own
+// .handle is the node's number in the scene file, not the handle used here.
+static bool IsPymxs(nb::handle value) {
+    return !std::strcmp(Py_TYPE(value.ptr())->tp_name, "pymxs.MXSWrapperBase") || TypeNameOf(value) == "MXSWrapperBase";
+}
+
+bool IsPymxsColor(nb::handle value) {
+    return IsPymxs(value) && !FromPymxs(value) && nb::hasattr(value, "r") && nb::hasattr(value, "g") && nb::hasattr(value, "b");
+}
+
+Animatable* FromPymxs(nb::handle value) {
+    if (!IsPymxs(value)) return nullptr;
+    try {
+        const nb::object handle = nb::module_::import_("pymxs").attr("runtime").attr("getHandleByAnim")(value);
+        return IsInteger(handle) ? Animatable::GetAnimByHandle((AnimHandle)nb::cast<unsigned long long>(handle)) : nullptr;
+    } catch (nb::python_error&) {
+        return nullptr;  // a number, a point, a class: nothing in the scene
+    }
+}
+
 Node FindNode(nb::handle key) {
     RequireMain();
+    if (Animatable* anim = FromPymxs(key)) {
+        if (anim->SuperClassID() == BASENODE_CLASS_ID && InScene(static_cast<INode*>(anim))) return Wrap(static_cast<INode*>(anim));
+        throw BadParam("the pymxs value given is no node of the scene");
+    }
     if (nb::isinstance<Node>(key)) {
         Node n = nb::cast<Node>(key);
         Resolve(n);
@@ -173,10 +198,14 @@ std::vector<INode*> NodeList(nb::handle nodes, const char* what, bool allow_empt
 // over UI and internal names. Only the matched plugin is loaded.
 ClassDesc* FindClass(const std::string& name, std::initializer_list<SClass_ID> supers) {
     RequireMain();
+    const std::vector<SClass_ID> kinds(supers);
+    if (ClassDesc* cd = HandlerHelpers::ScriptClassDesc(name, kinds)) return cd;
     const std::wstring wanted = Utf8ToWide(name);
     ScopedMaxScriptEvaluationContext context;
     auto& directory = ClassDirectory::GetInstance();
-    for (bool scriptNames : {true, false}) {
+    // Last, the name with its spaces and underscores left out or put in: EditPoly, Torus_knot.
+    enum Pass { ScriptNames, UiNames, Loose };
+    for (Pass pass : {ScriptNames, UiNames, Loose}) {
         for (SClass_ID super : supers) {
             SubClassList* list = directory.GetClassList(super);
             if (!list) continue;
@@ -184,7 +213,11 @@ ClassDesc* FindClass(const std::string& name, std::initializer_list<SClass_ID> s
                 ClassEntry& entry = (*list)[i];
                 const Class_ID id = entry.ClassID();
                 bool matches = false;
-                if (scriptNames) {
+                if (pass == Loose) {
+                    const std::string folded = ParamCodec::Folded(name);
+                    matches = !folded.empty() && (ParamCodec::Folded(WideToUtf8(entry.ClassName().data())) == folded ||
+                                                  ParamCodec::Folded(WideToUtf8(entry.NonLocalizedClassName().data())) == folded);
+                } else if (pass == ScriptNames) {
                     Class_ID lookup = id;
                     MAXClass* cls = MAXClass::lookup_class(&lookup, super, false);
                     matches = cls && cls->name && _wcsicmp(cls->name->to_string(), wanted.c_str()) == 0;
@@ -200,7 +233,7 @@ ClassDesc* FindClass(const std::string& name, std::initializer_list<SClass_ID> s
             }
         }
     }
-    return nullptr;
+    return HandlerHelpers::ScriptClassDesc(name, kinds, true);
 }
 
 std::vector<std::string> ClassNames(std::initializer_list<SClass_ID> supers) {
@@ -220,14 +253,108 @@ std::vector<std::string> ClassNames(std::initializer_list<SClass_ID> supers) {
 std::vector<float> Floats(nb::handle value, size_t lo, size_t hi, const std::string& what) {
     std::vector<float> xs;
     const std::string count = lo == hi ? std::to_string(lo) : std::to_string(lo) + "-" + std::to_string(hi);
+    const bool pymxs = IsPymxs(value);
     try {
-        xs = nb::cast<std::vector<float>>(value);
+        if (pymxs && !FromPymxs(value) && nb::hasattr(value, "x") && nb::hasattr(value, "y") && nb::hasattr(value, "z")) {
+            for (const char* part : {"x", "y", "z", "w"})  // rt.eulerAngles and rt.quat have no items
+                if (nb::hasattr(value, part)) xs.push_back(nb::cast<float>(value.attr(part)));
+        } else if (pymxs && nb::len(value) == 0) {
+            // A node, a material, a modifier: walking over one never ends.
+            throw BadParam(what + " expects " + count + " numbers, got " + ReprOf(value));
+        } else {
+            xs = nb::cast<std::vector<float>>(value);
+        }
     } catch (const nb::cast_error&) {
         throw BadParam(what + " expects " + count + " numbers, got " + TypeNameOf(value));
     }
     if (xs.size() < lo || xs.size() > hi)
         throw BadParam(what + " expects " + count + " numbers, got " + std::to_string(xs.size()));
     return xs;
+}
+
+// (r, g, b[, a]) as 0-1 floats, or "#rrggbb".
+std::vector<float> ColorFloats(nb::handle value, const std::string& what) {
+    if (nb::isinstance<nb::str>(value)) {
+        const std::string text = nb::cast<std::string>(value);
+        unsigned r = 0, g = 0, b = 0;
+        const bool digits = text.size() == 7 && text[0] == '#' && text.find_first_not_of("0123456789abcdefABCDEF", 1) == std::string::npos;
+        if (!digits || std::sscanf(text.c_str() + 1, "%02x%02x%02x", &r, &g, &b) != 3)
+            throw BadParam(what + " takes a color as (r, g, b), each 0-1, or '#rrggbb', not '" + text + "'");
+        return {r / 255.0f, g / 255.0f, b / 255.0f};
+    }
+    // rt.color(255, 0, 0) counts to 255.
+    if (IsPymxsColor(value))
+        return {nb::cast<float>(value.attr("r")) / 255.0f, nb::cast<float>(value.attr("g")) / 255.0f,
+                nb::cast<float>(value.attr("b")) / 255.0f};
+    return Floats(value, 3, 4, what);
+}
+
+std::vector<float> SceneColorFloats(nb::handle value, const std::string& what) {
+    std::vector<float> rgb = ColorFloats(value, what);
+    if (nb::isinstance<nb::str>(value)) {
+        const auto scene = SceneColor::FromScreen(rgb[0], rgb[1], rgb[2]);
+        std::copy(scene.begin(), scene.end(), rgb.begin());
+    }
+    return rgb;
+}
+
+// ── Undo records ─────────────────────────────────────────────────
+// 3ds Max records neither a node's hidden flag nor a material's name. The
+// records live in this module, which Python never unloads.
+
+class HiddenRestore final : public RestoreObj {
+public:
+    HiddenRestore(INode* node, bool before, bool after)
+        : node_(Animatable::GetHandleByAnim(node)), before_(before), after_(after) {}
+    void Restore(int) override { Apply(before_); }
+    void Redo() override { Apply(after_); }
+    int Size() override { return int(sizeof(*this)); }
+    MSTR Description() override { return MSTR(_M("Hide")); }
+
+private:
+    void Apply(bool hidden) {
+        if (INode* node = HandlerHelpers::FindNodeByHandle(node_)) node->Hide(hidden ? TRUE : FALSE);
+    }
+    AnimHandle node_;
+    bool before_, after_;
+};
+
+class NameRestore final : public RestoreObj {
+public:
+    NameRestore(MtlBase* base, const MSTR& after)
+        : base_(Animatable::GetHandleByAnim(base)), before_(base->GetName()), after_(after) {}
+    void Restore(int) override { Apply(before_); }
+    void Redo() override { Apply(after_); }
+    int Size() override { return int(sizeof(*this)); }
+    MSTR Description() override { return MSTR(_M("Rename")); }
+
+private:
+    void Apply(const MSTR& name) {
+        Animatable* anim = Animatable::GetAnimByHandle(base_);
+        if (anim && !anim->TestAFlag(A_IS_DELETED)) static_cast<MtlBase*>(anim)->SetName(name);
+    }
+    AnimHandle base_;
+    MSTR before_, after_;
+};
+
+void SetHidden(INode* node, bool hidden) {
+    const bool before = node->IsHidden() != 0;
+    if (theHold.Holding()) theHold.Put(new HiddenRestore(node, before, hidden));
+    node->Hide(hidden ? TRUE : FALSE);
+}
+
+void SetMtlName(MtlBase* base, const std::string& name) {
+    const MSTR to(Utf8ToWide(name).c_str());
+    if (theHold.Holding()) theHold.Put(new NameRestore(base, to));
+    base->SetName(to);
+}
+
+DWORD ToWireColor(nb::handle value, const std::string& what) {
+    const std::vector<float> rgb = ColorFloats(value, what);
+    if (std::any_of(rgb.begin(), rgb.end(), [](float x) { return x < 0.0f || x > 1.0f; }))
+        throw BadParam(what + " takes 0-1 floats (divide 0-255 values by 255) or '#rrggbb', got " + ReprOf(value));
+    auto byte = [](float x) { return (BYTE)std::lround(x * 255.0f); };
+    return RGB(byte(rgb[0]), byte(rgb[1]), byte(rgb[2]));
 }
 
 Point3 ToPoint3(nb::handle value, const std::string& what) {

@@ -181,6 +181,8 @@ target_link_libraries(mcp_bridge_settings INTERFACE
     Maxscrpt.lib
     Geom.lib
     mesh.lib
+    MNMath.lib
+    Poly.lib
     ViewSystem.lib
     comctl32.lib
 )
@@ -358,6 +360,7 @@ if(MCP_MX_PYTHON)
         mx/mx_viewport.cpp
         mx/mx_files.cpp
         mx/mx_mesh.cpp
+        mx/mx_overlay.cpp
         mx/mx_solids.cpp
         mx/mx_curves.cpp
         mx/mx_render.cpp
@@ -408,6 +411,13 @@ if(MCP_BUILD_TRANSACTION_POLICY_TESTS)
     add_executable(color_value_tests tests/color_value_tests.cpp)
     target_include_directories(color_value_tests PRIVATE include)
     add_test(NAME color_value COMMAND color_value_tests)
+    add_executable(poly_topology_tests tests/poly_topology_tests.cpp)
+    target_include_directories(poly_topology_tests PRIVATE include)
+    add_test(NAME poly_topology COMMAND poly_topology_tests)
+    # The lines of mx.overlay, on scenes whose edges are known.
+    add_executable(edge_raster_tests tests/edge_raster_tests.cpp)
+    target_include_directories(edge_raster_tests PRIVATE include)
+    add_test(NAME edge_raster COMMAND edge_raster_tests)
     add_executable(dialog_sweeper_tests tests/dialog_sweeper_tests.cpp src/shell/dialog_watch.cpp)
     target_include_directories(dialog_sweeper_tests PRIVATE include third_party)
     target_compile_definitions(dialog_sweeper_tests PRIVATE NOMINMAX _UNICODE UNICODE)
@@ -426,6 +436,12 @@ if(MCP_BUILD_TRANSACTION_POLICY_TESTS)
     target_include_directories(shutdown_tests PRIVATE include third_party)
     target_compile_definitions(shutdown_tests PRIVATE NOMINMAX _UNICODE UNICODE)
     add_test(NAME shutdown COMMAND shutdown_tests)
+    # Requests without a pause between them leave 3ds Max's own window its turns.
+    add_executable(executor_turn_tests tests/executor_turn_tests.cpp
+        src/shell/main_thread_executor.cpp src/shell/dialog_watch.cpp)
+    target_include_directories(executor_turn_tests PRIVATE include third_party)
+    target_compile_definitions(executor_turn_tests PRIVATE NOMINMAX _UNICODE UNICODE)
+    add_test(NAME executor_turns COMMAND executor_turn_tests)
     # MAXScript from a direct handler still reaches the executor's thread.
     add_executable(core_bridge_tests tests/core_bridge_tests.cpp src/core/core_bridge.cpp
         src/shell/main_thread_executor.cpp src/shell/dialog_watch.cpp)

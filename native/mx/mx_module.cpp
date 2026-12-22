@@ -72,6 +72,7 @@ static void Bind(nb::module_& m) {
     BindViewport(m);
     BindFiles(m);
     BindMesh(m);
+    BindOverlay(m);
     BindSolids(m);
     BindCurves(m);
     BindRendering(m);

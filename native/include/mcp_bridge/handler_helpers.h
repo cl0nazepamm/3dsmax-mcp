@@ -1131,6 +1131,37 @@ inline std::string MaxScriptClassName(ClassDesc* cd) {
     return ScriptClassName(cd);
 }
 
+// A class by its MAXScript global: the class's own name there or an alias of it
+// (Physical_Camera is the class Physical), which the class directory does not
+// list. `supers` empty takes any superclass. Main thread only. loose also takes
+// the name with its words written another way (PhysicalCamera, Physical Camera).
+inline ClassDesc* ScriptClassDesc(const std::string& name, const std::vector<SClass_ID>& supers, bool loose = false) {
+    RequireMaxScriptThread();
+    ScopedMaxScriptEvaluationContext context;
+    std::vector<std::wstring> spellings{Utf8ToWide(name)};
+    if (loose) {
+        std::wstring joined, split;
+        for (const wchar_t c : spellings.front()) {
+            const wchar_t ch = c == L' ' || c == L'-' ? L'_' : c;
+            joined.push_back(ch);
+            if (iswupper(c) && !split.empty() && split.back() != L'_') split.push_back(L'_');
+            split.push_back(ch);
+        }
+        spellings = {joined, split};
+    }
+    for (const std::wstring& spelling : spellings) {
+        if (spelling.empty()) continue;
+        Value* value = globals->get(Name::intern(spelling.c_str()));
+        while (value && (is_globalthunk(value) || is_constglobalthunk(value))) value = static_cast<GlobalThunk*>(value)->cell;
+        if (!value || !is_maxclass(value)) continue;
+        auto* cls = static_cast<MAXClass*>(value);
+        if (!supers.empty() && std::find(supers.begin(), supers.end(), cls->sclass_id) == supers.end()) continue;
+        ClassDesc* cd = cls->cd ? cls->cd : GetCOREInterface()->GetDllDir().ClassDir().FindClass(cls->sclass_id, cls->class_id);
+        if (cd && cd->SuperClassID() == cls->sclass_id) return cd;
+    }
+    return nullptr;
+}
+
 // ── Find ClassDesc by class name (iterates all loaded plugins) ──
 // The class directory, not DllDir: it also lists deferred-load plug-ins
 // (RailClone, ...), which DllDir shows only once something loaded them. The
@@ -1178,7 +1209,34 @@ inline ClassDesc* FindClassDescByName(const std::string& className, SClass_ID su
             }
         }
     }
-    if (matches.empty()) return nullptr;
+    // Still none: the name with its spaces and underscores left out or put in
+    // (TorusKnot, EditPoly, Chamfer_Box).
+    if (matches.empty()) {
+        const auto folded = [](const MCHAR* name) {
+            std::wstring out;
+            for (const wchar_t* c = name; c && *c; ++c)
+                if (*c != L' ' && *c != L'_' && *c != L'-') out.push_back(towlower(*c));
+            return out;
+        };
+        const std::wstring wanted = folded(wname.c_str());
+        for (int s = 0; !wanted.empty() && s < directory.Count(); s++) {
+            SubClassList& list = directory[s];
+            if (superID != 0 && list.SuperID() != superID) continue;
+            for (int i = 0; i < list.Count(ACC_ALL); i++) {
+                ClassEntry& entry = list[i];
+                if (folded(entry.ClassName().data()) == wanted || folded(entry.NonLocalizedClassName().data()) == wanted)
+                    matches.push_back({&entry, list.SuperID()});
+            }
+        }
+        if (matches.size() > 1) return nullptr;  // a guess between several is no match
+    }
+    if (matches.empty()) {
+        // Last, MAXScript's other names for a class: PhysicalCamera is the class Physical.
+        if (GetCurrentThreadId() != GetCOREInterface15()->GetMainThreadID()) return nullptr;
+        const std::vector<SClass_ID> supers = superID ? std::vector<SClass_ID>{superID} : std::vector<SClass_ID>{};
+        ClassDesc* cd = ScriptClassDesc(className, supers);
+        return cd ? cd : ScriptClassDesc(className, supers, true);
+    }
     if (matches.size() == 1) return loaded(matches.front());
     // Several classes share the UI label ("Box" is the Box object and the Box
     // texture map, BoxtextureMap in MAXScript): the one whose MAXScript name

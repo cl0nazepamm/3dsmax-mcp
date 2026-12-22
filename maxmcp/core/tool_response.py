@@ -581,21 +581,23 @@ def _add_target_warning(envelope: dict[str, Any], transport: dict[str, Any] | No
     return envelope
 
 
-IMAGE_MAX_EDGE = 1280  # pixels; a render or capture shown to the model costs tokens by its area
 IMAGE_LIMIT = 4
 
 
 def _image_block(path: str) -> Any | None:
-    """An image file as MCP image content, downsized to IMAGE_MAX_EDGE; None when it cannot be read."""
+    """An image file as MCP image content, downsized to the image_max_edge setting; None when it cannot be read."""
     try:
         from io import BytesIO
 
         from mcp.types import ImageContent
         from PIL import Image
 
+        from ..user_config import image_max_edge
+
         with Image.open(path) as image:
             image = image.convert("RGB")
-            image.thumbnail((IMAGE_MAX_EDGE, IMAGE_MAX_EDGE))
+            edge = image_max_edge()
+            image.thumbnail((edge, edge))
             buffer = BytesIO()
             image.save(buffer, format="JPEG", quality=85)
         return ImageContent(type="image", data=b64encode(buffer.getvalue()).decode("ascii"), mimeType="image/jpeg")
@@ -606,8 +608,8 @@ def _image_block(path: str) -> Any | None:
 def _with_images(envelope: dict[str, Any]) -> Any:
     """The envelope, with the images a script asked to show (result.images) as image content.
 
-    A run_python script lists image files with mx.show (render_setup shows its renders
-    itself). They ride along as image blocks, so the model sees them without a second
+    A run_python script lists image files with mx.show (captures and renders show
+    themselves). They ride along as image blocks, so the model sees them without a second
     call to read the file. Without images, or when none can be read, the envelope is
     returned unchanged.
     """

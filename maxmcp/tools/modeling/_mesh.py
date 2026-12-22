@@ -53,7 +53,7 @@ def resolve_script(name: str, handle: int, checks: str = ""):
 
 
 def run_mesh_script(client, script: str, *, resolve: str = "", expected_mesh: str = "",
-                    undo: str = "", finish: str = "") -> dict:
+                    undo: str = "", finish: str = "", build: dict | None = None) -> dict:
     """Run mesh MAXScript with its base-cage token in one Max main-thread step.
 
     script returns "<node handle>\\n<output>". native:mesh_script hashes that
@@ -61,12 +61,13 @@ def run_mesh_script(client, script: str, *, resolve: str = "", expected_mesh: st
     returns the target handle before the script; with expected_mesh the bridge
     rejects a changed cage before the script runs. undo labels the one hold
     that wraps the script and rolls it back on failure; finish runs after the
-    hold is accepted, with obj bound to the script's node. Script errors raise;
-    nothing is retried.
+    hold is accepted, with obj bound to the script's node. build makes the node
+    from arrays before the script, which then has it as obj and mesh and returns
+    the output alone; it may be empty. Script errors raise; nothing is retried.
     """
-    payload = {"script": script}
+    payload = {"script": script} if script else {}
     for key, value in (("resolve", resolve), ("expected_mesh", expected_mesh),
-                       ("undo", undo), ("finish", finish)):
+                       ("undo", undo), ("finish", finish), ("build", build)):
         if value:
             payload[key] = value
     raw = client.send_command(json.dumps(payload), cmd_type="native:mesh_script").get("result", "")

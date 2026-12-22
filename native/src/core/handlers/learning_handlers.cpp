@@ -1,4 +1,5 @@
 #include "mcp_bridge/native_handlers.h"
+#include "mcp_bridge/script_hold.h"
 #include "mcp_bridge/handler_helpers.h"
 #include "mcp_bridge/core_bridge.h"
 
@@ -337,7 +338,7 @@ static void RegisterOverlay() {
     if (ip) {
         g_overlay.active = true;
         ip->RegisterViewportDisplayCallback(FALSE, &g_overlay);
-        ip->RedrawViews(ip->GetTime());
+        ScriptHold::Redraw(ip->GetTime());
         g_overlayRegistered = true;
     }
 }
@@ -350,7 +351,7 @@ static void UnregisterOverlay(bool redraw = true) {
     if (ip) {
         g_overlay.active = false;
         ip->UnRegisterViewportDisplayCallback(FALSE, &g_overlay);
-        if (redraw) ip->RedrawViews(ip->GetTime());
+        if (redraw) ScriptHold::Redraw(ip->GetTime());
         g_overlayRegistered = false;
     }
 }

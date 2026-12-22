@@ -150,11 +150,18 @@ bool IsQt(const std::string& cls) {
 // messaged: a Chaos Cosmos browser may belong to a deadlocked importer thread,
 // and closing or activating the Material Editor around a Cosmos import
 // deadlocked Max. Window-manager title only; no message is sent.
+// A picture's window (the rendered frame window) is a dialog by class, with a
+// BitmapWindow in it: it opens on every render and waits for nobody. Neither do
+// Arnold's own render view and the messages a renderer writes while it renders,
+// or the OBJ importer's untitled progress window (a gwProgressCtrl in it).
 bool ToolWindow(HWND hwnd) {
+    if (FindWindowExW(hwnd, nullptr, L"BitmapWindow", nullptr) ||
+        FindWindowExW(hwnd, nullptr, L"gwProgressCtrl", nullptr)) return true;
     const std::string title = InternalText(hwnd);
     auto starts = [&title](const char* prefix) { return title.rfind(prefix, 0) == 0; };
     return title == "Chaos Cosmos Browser" || title == "Material Editor" || starts("Material Editor - ") ||
-        starts("Slate Material Editor") || starts("AGENT VIEWPORT") || starts("Floating Viewport");
+        starts("Slate Material Editor") || starts("AGENT VIEWPORT") || starts("Floating Viewport") ||
+        title == "Arnold RenderView" || starts("Render Message");
 }
 
 // Only dialogs on Max's main thread are read or pressed. Another thread's

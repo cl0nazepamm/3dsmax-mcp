@@ -84,7 +84,7 @@ SUPERCLASSES = {"light": 48, "camera": 32, "texmap": 3088, "material": 3072, "re
 RECIPE_KEYS = {"objects", "match", "set", "aim", "oriented", "requires", "defaults", "fields", "intensity",
                "exposure", "white_balance", "environment", "guards", "notes", "distance_m"}
 BINDING_KEYS = {"param", "with", "scale", "index", "count", "invert", "values", "min", "max", "fixed", "why",
-                "extensions"}
+                "extensions", "chain"}
 AIMS = {"-z", "from_position", "none"}
 EXPOSURE_MODES = {"ev", "iso_shutter", "multiplier"}
 WB_MODES = {"kelvin", "rgb"}
@@ -141,6 +141,12 @@ def _check_binding(where: str, binding: Any) -> None:
         raise PresetError(f"{where}: a binding has either 'param' or 'fixed'")
     if "index" in binding and binding["index"] not in (0, 1, 2, 3, "all"):
         raise PresetError(f"{where}: index is 0..3 or 'all'")
+    chain = binding.get("chain")
+    if chain is not None:
+        if not isinstance(chain, dict) or set(chain) - {"with"} != {"from", "link", "classes", "add"}:
+            raise PresetError(f"{where}: a chain has from, link, classes, add and with")
+        chain["classes"] = [_class_id(f"{where}.chain.classes", item) for item in chain["classes"]]
+        chain["add"] = _class_id(f"{where}.chain.add", chain["add"])
     values = binding.get("values")
     if values is not None and not all(isinstance(v, int) and not isinstance(v, bool) for v in values.values()):
         raise PresetError(f"{where}: enum values are integers")
@@ -183,6 +189,9 @@ def _validate_recipe(where: str, recipe: dict[str, Any]) -> None:
         if isinstance(value, str) and value.startswith("@") and value[1:].partition(":")[0] not in objects:
             raise PresetError(f"{where}.set.{name}: unknown object {value!r}")
     fields = recipe.get("fields") or {}
+    for key, spec in objects.items():
+        if "when" in spec and spec["when"] not in fields:
+            raise PresetError(f"{where}: object {key!r} is made when {spec['when']!r} is given, which is not one of the fields")
     for field, binding in fields.items():
         _check_binding(f"{where}.fields.{field}", binding)
     intensity = recipe.get("intensity")

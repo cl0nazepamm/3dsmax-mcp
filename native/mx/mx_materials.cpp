@@ -4,7 +4,8 @@
 //
 // Like nodes, materials and maps are held by anim handle. 3ds Max deletes one
 // that nothing references once its last user lets go (clearing the slot that
-// held it, for one); it then raises NotFound.
+// held it, for one); it then raises NotFound. Materials made here are held until
+// the scene is replaced (Kept materials, below).
 #include "mx_common.h"
 #include "mx_collection.h"
 
@@ -30,6 +31,8 @@ MX_RESULT_TYPE(LibraryBackups, "list[dict[str, str | int | bool]]")
 #include <regex>
 #include <set>
 #include <unordered_map>
+
+#include <notify.h>
 
 namespace mx {
 inline namespace MX_ABI_TAG {
@@ -113,6 +116,8 @@ ReferenceTarget* PythonToRef(nb::handle value, SClass_ID super, const std::strin
     else if (nb::isinstance<TexmapRef>(value)) target = ResolveTexmap(nb::cast<TexmapRef>(value));
     else if (nb::isinstance<Node>(value)) target = Resolve(nb::cast<Node>(value));
     else if (nb::isinstance<ObjectRef>(value)) target = ResolveObject(nb::cast<ObjectRef>(value));
+    else if (Animatable* anim = FromPymxs(value); anim && anim->IsRefMaker() && static_cast<ReferenceMaker*>(anim)->IsRefTarget())
+        target = static_cast<ReferenceTarget*>(anim);
     if (!target || (super && target->SuperClassID() != super))
         throw BadParam(what + " expects " + RefKinds(super) + " (or None), got " + TypeNameOf(value));
     return target;
@@ -182,8 +187,75 @@ static T* CreateMtlBase(SClass_ID super, const char* kind, const std::string& cl
     return base;
 }
 
+// ── Kept materials ───────────────────────────────────────────────
+// A material made here is wanted by name before a node wears it, but nodes are
+// all that keep one alive and known. So this module holds a reference of its own
+// to each, and enters it among 3ds Max's scene materials, where the native tools
+// look a name up.
+
+struct Kept {
+    AnimHandle handle;
+    SingleRefMaker* hold;
+    bool listed;  // false while its creation is undone
+};
+
+// Never destroyed: 3ds Max is gone by the time static destructors run.
+static std::vector<Kept>& KeptMaterials() {
+    static auto* kept = new std::vector<Kept>;
+    return *kept;
+}
+
+// Its material, or nullptr when that is undone or deleted.
+static Mtl* Listed(const Kept& kept) {
+    return kept.listed ? static_cast<Mtl*>(Live(kept.handle, MATERIAL_CLASS_ID)) : nullptr;
+}
+
+static void ListKept(AnimHandle handle, bool listed) {
+    std::vector<Kept>& all = KeptMaterials();
+    auto kept = std::find_if(all.begin(), all.end(), [&](const Kept& k) { return k.handle == handle; });
+    if (kept == all.end()) return;
+    kept->listed = listed;
+    MtlBaseLib* scene = GetCOREInterface()->GetSceneMtls();
+    Mtl* mtl = static_cast<Mtl*>(Live(handle, MATERIAL_CLASS_ID));
+    if (!scene || !mtl || (scene->FindMtl(mtl) >= 0) == listed) return;
+    HoldSuspend suspend;  // KeptRestore is the record of this
+    if (listed) scene->Add(mtl);
+    else scene->Remove(mtl);
+}
+
+// 3ds Max does not record the making of a material. Undone, one is no longer
+// listed, but stays held: other records of the same undo entry may still touch it.
+class KeptRestore final : public RestoreObj {
+public:
+    explicit KeptRestore(AnimHandle handle) : handle_(handle) {}
+    void Restore(int) override { ListKept(handle_, false); }
+    void Redo() override { ListKept(handle_, true); }
+    int Size() override { return int(sizeof(*this)); }
+    MSTR Description() override { return MSTR(_M("Create Material")); }
+
+private:
+    AnimHandle handle_;
+};
+
+// The scene was wiped, by a reset, a new scene or a file being opened.
+static void ForgetKept(void*, NotifyInfo*) {
+    std::vector<Kept> gone;
+    gone.swap(KeptMaterials());
+    for (const Kept& kept : gone) kept.hold->DeleteThis();
+}
+
+static MaterialRef Keep(Mtl* mtl) {
+    static const int watching = RegisterNotification(&ForgetKept, nullptr, NOTIFY_POST_SCENE_RESET);
+    (void)watching;
+    const MaterialRef ref = Wrap(mtl);
+    KeptMaterials().push_back({ref.mtl, new SingleRefMaker(mtl, SingleRefMaker::Shutdown), false});
+    ListKept(ref.mtl, true);
+    if (theHold.Holding()) theHold.Put(new KeptRestore(ref.mtl));
+    return ref;
+}
+
 static MaterialRef CreateMaterial(const std::string& cls, const std::string& name, nb::kwargs params) {
-    return Wrap(CreateMtlBase<Mtl>(MATERIAL_CLASS_ID, "material", cls, name, params));
+    return Keep(CreateMtlBase<Mtl>(MATERIAL_CLASS_ID, "material", cls, name, params));
 }
 
 static TexmapRef CreateTexmap(const std::string& cls, const std::string& name, nb::kwargs params) {
@@ -640,12 +712,12 @@ static MaterialRef Replicate(const MaterialRef& r, const std::string& folder, Pa
     const json result = RunReplicate(args);
     if (!targets.empty() && targets.front()->GetMtl() && targets.front()->GetMtl() != mtl)
         return Wrap(targets.front()->GetMtl());
-    // Unassigned, the copy is kept among the scene materials.
+    // Unassigned, the handler leaves the copy among the scene materials.
     const std::wstring copyName = Utf8ToWide(result.value("materialName", std::string()));
     for (int i = 0; scene && i < scene->Count(); ++i) {
         MtlBase* entry = (*scene)[i];
         if (entry && entry->SuperClassID() == MATERIAL_CLASS_ID && !before.count(entry) && copyName == entry->GetName().data())
-            return Wrap(static_cast<Mtl*>(entry));
+            return Keep(static_cast<Mtl*>(entry));
     }
     throw MaxError("3ds Max replicated " + Label(mtl) + " but did not report the copy");
 }
@@ -704,23 +776,82 @@ std::optional<MaterialRef> NodeMaterial(const Node& n) {
     return Wrap(mtl);
 }
 
-void SetNodeMaterial(const Node& n, std::optional<MaterialRef> material) {
+static std::vector<MaterialRef> SceneMaterials(const std::optional<std::string>& pattern);
+static MaterialRef MaterialNamed(const std::string& name);
+
+// A color used as a material: a PhysicalMaterial of that base color, named by
+// how it looks on screen, so the same color again is the same material.
+static Mtl* ColorMaterial(nb::handle color) {
+    const std::vector<float> rgb = SceneColorFloats(color, "material");
+    if (std::any_of(rgb.begin(), rgb.end(), [](float x) { return x < 0.0f || x > 1.0f; }))
+        throw BadParam("material: a color is three 0-1 floats or '#rrggbb', got " + ReprOf(color));
+    char name[8];
+    const auto screen = SceneColor::ToScreen(rgb[0], rgb[1], rgb[2]);
+    std::snprintf(name, sizeof(name), "#%02x%02x%02x", (int)std::lround(screen[0] * 255), (int)std::lround(screen[1] * 255),
+                  (int)std::lround(screen[2] * 255));
+    for (const MaterialRef& existing : SceneMaterials(std::nullopt))
+        if (Lower(NameOf(ResolveMaterial(existing))) == name) return ResolveMaterial(existing);
+    Mtl* mtl = CreateMtlBase<Mtl>(MATERIAL_CLASS_ID, "material", "PhysicalMaterial", name, nb::borrow<nb::kwargs>(nb::dict()));
+    NoAnimate noAnimate;
+    SetParam(mtl, "base_color", nb::make_tuple(rgb[0], rgb[1], rgb[2], 1.0f), Now());
+    return mtl;
+}
+
+Mtl* MaterialOf(nb::handle value) {
+    RequireMain();
+    if (value.is_none()) return nullptr;
+    if (nb::isinstance<MaterialRef>(value)) return ResolveMaterial(nb::cast<MaterialRef>(value));
+    if (Animatable* anim = FromPymxs(value); anim && anim->SuperClassID() == MATERIAL_CLASS_ID) return static_cast<Mtl*>(anim);
+    if (IsSequence(value) || IsPymxsColor(value)) return ColorMaterial(value);
+    if (!nb::isinstance<nb::str>(value))
+        throw BadParam("material takes a Material, a scene material's name, a color ('#rrggbb' or (r, g, b)) or None, not " +
+                       TypeNameOf(value));
+    const std::string name = nb::cast<std::string>(value);
+    if (!name.empty() && name[0] == '#') return ColorMaterial(value);
+    return ResolveMaterial(MaterialNamed(name));
+}
+
+void SetNodeMaterial(const Node& n, nb::handle material) {
     INode* node = Resolve(n);
-    Mtl* mtl = material ? ResolveMaterial(*material) : nullptr;
+    Mtl* mtl = MaterialOf(material);
     node->SetMtl(mtl);
     AnnounceInUse(mtl);
 }
 
-static std::vector<MaterialRef> SceneMaterials(const std::optional<std::string>& pattern) {
+static std::vector<Mtl*> WornMaterials() {
     RequireMain();
-    std::vector<MaterialRef> out;
+    std::vector<Mtl*> out;
     std::set<Mtl*> seen;
-    for (INode* node : AllNodes()) {
-        Mtl* mtl = node->GetMtl();
-        if (mtl && seen.insert(mtl).second && (!pattern || HandlerHelpers::WildcardMatch(NameOf(mtl), *pattern)))
-            out.push_back(Wrap(mtl));
-    }
+    for (INode* node : AllNodes())
+        if (Mtl* mtl = node->GetMtl(); mtl && seen.insert(mtl).second) out.push_back(mtl);
     return out;
+}
+
+// What nodes wear, in node order, then the kept ones none wears, as made.
+static std::vector<MaterialRef> SceneMaterials(const std::optional<std::string>& pattern) {
+    std::vector<Mtl*> all = WornMaterials();
+    std::set<Mtl*> seen(all.begin(), all.end());
+    for (const Kept& kept : KeptMaterials())
+        if (Mtl* mtl = Listed(kept); mtl && seen.insert(mtl).second) all.push_back(mtl);
+    std::vector<MaterialRef> out;
+    for (Mtl* mtl : all)
+        if (!pattern || HandlerHelpers::WildcardMatch(NameOf(mtl), *pattern)) out.push_back(Wrap(mtl));
+    return out;
+}
+
+// The material of that name: one that nodes wear, else the last one made. A
+// script that runs again makes its materials again, so kept ones may share a name.
+static MaterialRef MaterialNamed(const std::string& name) {
+    std::vector<MaterialRef> worn;
+    for (Mtl* mtl : WornMaterials())
+        if (NameOf(mtl) == name) worn.push_back(Wrap(mtl));
+    if (worn.empty()) {
+        const std::vector<Kept>& all = KeptMaterials();
+        for (auto kept = all.rbegin(); kept != all.rend(); ++kept)
+            if (Mtl* mtl = Listed(*kept); mtl && NameOf(mtl) == name) return Wrap(mtl);
+    }
+    return FindByName(worn.empty() ? SceneMaterials(std::nullopt) : worn, name, "material",
+                      [](const MaterialRef& r) { return NameOf(ResolveMaterial(r)); });
 }
 
 struct MaterialCollection {};
@@ -804,7 +935,7 @@ void BindMaterials(nb::module_& m) {
             "The map's animatable handle. In pymxs: rt.getAnimByHandle(tex.handle).")
         .def_prop_rw("name",
             [](const TexmapRef& r) { return NameOf(ResolveTexmap(r)); },
-            [](const TexmapRef& r, const std::string& name) { ResolveTexmap(r)->SetName(Utf8ToWide(name).c_str()); },
+            [](const TexmapRef& r, const std::string& name) { SetMtlName(ResolveTexmap(r), name); },
             "The map's name.")
         .def_prop_ro("class_name", [](const TexmapRef& r) { return HandlerHelpers::MaxScriptVisibleClassName(ResolveTexmap(r)); },
             "MAXScript class: Bitmaptexture, Noise, OSLMap, ...")
@@ -824,7 +955,7 @@ void BindMaterials(nb::module_& m) {
             "The material's animatable handle. In pymxs: rt.getAnimByHandle(mat.handle).")
         .def_prop_rw("name",
             [](const MaterialRef& r) { return NameOf(ResolveMaterial(r)); },
-            [](const MaterialRef& r, const std::string& name) { ResolveMaterial(r)->SetName(Utf8ToWide(name).c_str()); },
+            [](const MaterialRef& r, const std::string& name) { SetMtlName(ResolveMaterial(r), name); },
             "The material's name.")
         .def_prop_ro("class_name", [](const MaterialRef& r) { return HandlerHelpers::MaxScriptVisibleClassName(ResolveMaterial(r)); },
             "MAXScript class: PhysicalMaterial, Multimaterial, ...")
@@ -860,21 +991,23 @@ void BindMaterials(nb::module_& m) {
         .def("__hash__", [](const MaterialRef& r) { return (Py_hash_t)r.mtl; });
 
     BindCollection<MaterialCollection, MaterialRef, std::string>(m, "materials", "Materials",
-        "The materials assigned to scene nodes. materials['Brick'] is one by name, materials('Brick*') lists by "
-        "wildcard, and materials.new('PhysicalMaterial', 'Red', base_color=(0.8, 0.1, 0.1)) creates one; a new "
-        "material is in the collection once a node uses it (node.material = mat).",
-        [] { return SceneMaterials(std::nullopt); },
-        [](const std::string& name) {
-            return FindByName(SceneMaterials(std::nullopt), name, "material",
-                              [](const MaterialRef& r) { return NameOf(ResolveMaterial(r)); });
-        })
+        "The scene's materials: those nodes wear, and those made with new(), on a node or not, until another scene is "
+        "loaded. materials['Brick'] is one by name, materials('Brick*') lists by wildcard, and "
+        "materials.new('PhysicalMaterial', 'Red', base_color=(0.8, 0.1, 0.1)) creates one; node.material = 'Red' puts "
+        "it on a node.",
+        [] { return SceneMaterials(std::nullopt); }, [](const std::string& name) { return MaterialNamed(name); })
         .def("__call__", [](const MaterialCollection&, const std::optional<std::string>& pattern) {
             return SceneMaterials(pattern);
-        }, "pattern"_a = nb::none(), "Materials assigned to scene nodes, or those a wildcard name matches: materials('Brick*').")
+        }, "pattern"_a = nb::none(), "The scene's materials, or those a wildcard name matches: materials('Brick*').")
         .def("new", [](const MaterialCollection&, const std::string& cls, const std::string& name, nb::kwargs params) {
+            // new('Gold'): no class, nor nearly one, so it is the name.
+            if (name.empty() && !cls.empty() && !FindClass(cls, {MATERIAL_CLASS_ID}) &&
+                Suggest(cls, ClassNames({MATERIAL_CLASS_ID})).empty())
+                return CreateMaterial("PhysicalMaterial", cls, params);
             return CreateMaterial(cls, name, params);
         }, "cls"_a = "PhysicalMaterial", "name"_a = "", "params"_a,
-           "Create a material with parameters: materials.new('PhysicalMaterial', 'Red', base_color=(0.8, 0.1, 0.1)).");
+           "Create a material with parameters: materials.new('PhysicalMaterial', 'Red', base_color=(0.8, 0.1, 0.1)). "
+           "materials.new('Gold'), a word that is no class, is a PhysicalMaterial of that name.");
 
     BindCollection<TexmapCollection, TexmapRef, std::string>(m, "texmaps", "Texmaps",
         "The texture maps the scene uses: every map the scene materials reach, through sub-materials and maps of "
@@ -893,6 +1026,13 @@ void BindMaterials(nb::module_& m) {
             return CreateTexmap(cls, name, params);
         }, "cls"_a, "name"_a = "", "params"_a,
            "Create a texture map with parameters: texmaps.new('Bitmaptexture', 'Wood', filename='C:/tex/wood.png').");
+    m.def("scene_color", [](const ColorArg& color) {
+            RequireMain();
+            const auto rgb = SceneColorFloats(color.value, "scene_color");
+            return AsColor{rgb[0], rgb[1], rgb[2]};
+        }, "color"_a,
+          "What a '#rrggbb' screen color becomes in a color parameter: its scene-linear (r, g, b), for arithmetic on "
+          "it. Numbers come back as they are.");
     m.def("osl", &CreateOsl, "code"_a, "name"_a = "", "params"_a,
           "Compile OSL code into an OSLMap and set its shader parameters; name defaults to the shader's.");
     m.def("material_classes", [](const std::optional<std::string>& pattern) { return MatchingClasses(MATERIAL_CLASS_ID, pattern); },

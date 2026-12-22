@@ -13,9 +13,11 @@ Measurements per candidate pair, in world space and scene units:
 * ``gap``: the smallest distance from a vertex outside the other mesh to its
   surface. Vertex to surface, so it is an upper bound on the true clearance.
 * ``crossings``: edges whose two endpoints are both clear of the other
-  surface yet cross it. Catches meshes that pass through each other with no
-  vertex inside, such as two crossing thin plates, and meshes that pierce an
-  open surface, which has no inside.
+  surface yet pass through it. Catches meshes that pass through each other with
+  no vertex inside, such as two crossing thin plates, and meshes that pierce an
+  open surface, which has no inside. Through a closed mesh an edge counts only
+  when it runs deeper than the tolerance, so parts set against each other, whose
+  edges lie in the shared plane, are touching.
 
 The script runs on Max's main thread, so it stops at a time budget and
 reports the pairs it finished, cheapest first. Nodes that cannot be measured
@@ -81,9 +83,6 @@ def validate_args(names: Any, against: Any, tolerance: Any, near_gap: Any,
     against_l = _names(against, "against")
     if against_l and not names_l:
         raise ValueError("against needs names: pass the nodes to test against it")
-    overlap = set(names_l) & set(against_l)
-    if overlap:
-        raise ValueError(f"A node cannot be in both names and against: {sorted(overlap)}")
     tol = _number(tolerance, "tolerance")
     near = _number(near_gap, "near_gap")
     if tol and near and near < tol:
@@ -119,6 +118,37 @@ def build_script(names: list[str], against: list[str], tolerance: float, near_ga
         "max_faces": max_faces,
         "budget_ms": int(round(time_budget_s * 1000)),
     }
+
+
+def script_for_meshes(fewest: int = 2) -> str:
+    """MAXScript that lists the handles of what is checked without names: the selected meshes, or the visible ones
+    with fewer than `fewest` nodes selected."""
+    return ("(local out = \"\"\n"
+            "fn isMesh n = isValidNode n and (isKindOf n GeometryClass) and not (isKindOf n TargetObject) "
+            "and (canConvertTo n TriMeshGeometry)\n"
+            f"for n in (if selection.count >= {fewest} then selection as array else (for n in geometry where not n.isHiddenInVpt "
+            "collect n)) where isMesh n do out += (formattedPrint ((getHandleByAnim n) as integer64) format:\"d\") + \" \"\n"
+            "out)")
+
+
+def sdk_report(sdk: Any, found: Any, checked: int, units: str, elapsed_ms: int, include_separate: bool, limit: int,
+               ) -> dict[str, Any]:
+    """sdk.contacts' report in the shape parse_report gives."""
+    def point(value: Any) -> list[float] | None:
+        return None if value is None else [float(part) for part in value]
+
+    pairs = [{"a": row["a"].name, "b": row["b"].name, "a_handle": row["a"].handle, "b_handle": row["b"].handle,
+              "status": row["status"], "depth": round(row["depth"], 6),
+              "gap": None if row["gap"] is None else round(row["gap"], 6),
+              "inside_vertices": row["inside_vertices"], "edge_crossings": row["edge_crossings"],
+              "depth_point": point(row["depth_point"]), "gap_point": point(row["gap_point"]),
+              "crossing_point": point(row["crossing_point"])} for row in found["pairs"]]
+    skipped = [{"name": row["node"].name, "handle": row["node"].handle, "class": row["class"], "reason": row["reason"],
+                **({"faces": row["faces"]} if "faces" in row else {})} for row in found["skipped"]]
+    measured = sum(found["summary"].values())
+    return _report(units, found["tolerance"], found["near_gap"], checked, found["candidate_pairs"], measured,
+                   dict(found["summary"]), pairs, [node.name for node in found["open_meshes"]], skipped, elapsed_ms,
+                   not found["complete"], limit)
 
 
 def _point(text: str) -> list[float] | None:
@@ -253,8 +283,14 @@ def parse_report(raw: str, *, include_separate: bool = False, limit: int = 100) 
     pairs.sort(key=lambda p: (order[p["status"]], -p["depth"], p["gap"] if p["gap"] is not None else math.inf))
     summary = {s: sum(1 for p in pairs if p["status"] == s) for s in STATUSES}
     shown = [p for p in pairs if include_separate or p["status"] != "separate"]
-    open_nodes = [n["name"] for n in nodes.values() if not n["closed"]]
-    skipped_l = list(skipped.values())
+    return _report(units, tol, near, node_count, candidates, measured, summary, shown,
+                   [n["name"] for n in nodes.values() if not n["closed"]], list(skipped.values()), elapsed, bool(stop), limit)
+
+
+def _report(units: str, tol: float, near: float, node_count: int, candidates: int, measured: int,
+            summary: dict[str, int], shown: list[dict[str, Any]], open_nodes: list[str], skipped_l: list[dict[str, Any]],
+            elapsed: int, stop: bool, limit: int) -> dict[str, Any]:
+    """The tool's result, with a warning for whatever was left unchecked."""
     warnings: list[str] = []
     if stop:
         warnings.append(
@@ -294,6 +330,26 @@ _SCRIPT_TEMPLATE = r'''(
         for d in ds do (if (d - last) > eps do (cnt += 1; last = d))
         (mod cnt 2) == 1
     )
+    -- An edge clear of a closed B at both ends passes through it only when a point
+    -- between two hits is inside and deeper than tol: the edges of parts set against
+    -- each other meet the surface and never leave it. An open B has no inside.
+    fn ccThrough p1 p2 rmB mpB closedB tol eps dirs = (
+        local n = rmB.intersectSegment p1 p2 true
+        local entry = undefined
+        if n > 0 do (
+            local ds = for i = 1 to n collect (rmB.getHitDist i)
+            sort ds
+            if not closedB then entry = ds[1] else (
+                local dir = normalize (p2 - p1)
+                for i = 1 to ds.count - 1 while entry == undefined do if ds[i + 1] - ds[i] > 2 * tol do (
+                    local p = p1 + dir * ((ds[i] + ds[i + 1]) / 2.0)
+                    local d = if (mpB.closestFace p doubleSided:true) then mpB.getHitDist() else 0.0
+                    if d > tol and (ccOddHits rmB p dirs[1] eps) and (ccOddHits rmB p dirs[2] eps) do entry = ds[i]
+                )
+            )
+        )
+        entry
+    )
     fn ccBoxOverlap a b pad = (
         a[1].x - pad <= b[2].x and b[1].x - pad <= a[2].x and \
         a[1].y - pad <= b[2].y and b[1].y - pad <= a[2].y and \
@@ -303,7 +359,19 @@ _SCRIPT_TEMPLATE = r'''(
     fn ccElapsed t0 = (local d = timeStamp() - t0; if d < 0 then d + 86400000 else d)
     -- vertices and edges of mesh A measured against the surface of B; undefined when
     -- the time budget runs out, since a partly measured pair cannot be classified
-    fn ccOneWay mA bbB rmB mpB closedB tol near eps t0 budget = (
+    -- A solid whose faces all lie in B's: a duplicate left in place. Halfway through A
+    -- under one of its faces is inside both when the two share volume.
+    fn ccMiddle mA rmA fi eps tol dirs = (
+        local c = meshop.getFaceCenter mA fi, dir = -(getFaceNormal mA fi)
+        local n = rmA.intersectRay c dir true
+        local far = 1e30
+        for i = 1 to n do (local d = rmA.getHitDist i; if d > tol and d < far do far = d)
+        if far > 1e29 then undefined else (
+            local p = c + dir * (far / 2.0)
+            if (ccOddHits rmA p dirs[1] eps) and (ccOddHits rmA p dirs[2] eps) then p else undefined
+        )
+    )
+    fn ccOneWay mA rmA closedA bbB rmB mpB closedB tol near eps t0 budget = (
         local nv = getNumVerts mA
         local dist = #(), inside = #(), tested = #()
         if nv > 0 do (dist[nv] = undefined; inside[nv] = false; tested[nv] = undefined)
@@ -335,6 +403,7 @@ _SCRIPT_TEMPLATE = r'''(
         -- sharing their side planes) put every vertex ON the other surface and every
         -- edge IN it, so neither test above sees the overlap. Face centers do.
         if nInside == 0 and closedB do (
+            local tries = 0
             for fi = 1 to (getNumFaces mA) while not late do (
                 if (mod fi 256) == 0 do late = (ccElapsed t0) > budget
                 local f = getFace mA fi
@@ -344,6 +413,19 @@ _SCRIPT_TEMPLATE = r'''(
                     if d > tol and (ccOddHits rmB p dirs[1] eps) and (ccOddHits rmB p dirs[2] eps) do (
                         nInside += 1
                         if d > maxDepth do (maxDepth = d; depthPt = p)
+                    )
+                )
+                if closedA and tries < 32 and nInside == 0 and p.x >= bbB[1].x - tol and p.x <= bbB[2].x + tol and p.y >= bbB[1].y - tol and p.y <= bbB[2].y + tol and p.z >= bbB[1].z - tol and p.z <= bbB[2].z + tol do (
+                    if (mpB.closestFace p doubleSided:true) and mpB.getHitDist() <= tol do (
+                        tries += 1
+                        local q = ccMiddle mA rmA fi eps tol dirs
+                        if q != undefined do (
+                            local d = if (mpB.closestFace q doubleSided:true) then mpB.getHitDist() else 0.0
+                            if d > tol and (ccOddHits rmB q dirs[1] eps) and (ccOddHits rmB q dirs[2] eps) do (
+                                nInside += 1
+                                if d > maxDepth do (maxDepth = d; depthPt = q)
+                            )
+                        )
                     )
                 )
             )
@@ -366,9 +448,10 @@ _SCRIPT_TEMPLATE = r'''(
                         local lo = amin i1 i2, hi = amax i1 i2
                         local seen = tested[lo], fresh = true
                         if seen == undefined then (tested[lo] = #(hi)) else if (findItem seen hi) == 0 then (append seen hi) else (fresh = false)
-                        if fresh and (rmB.intersectSegment p1 p2 true) > 0 do (
+                        local entry = if fresh then ccThrough p1 p2 rmB mpB closedB tol eps dirs else undefined
+                        if entry != undefined do (
                             nCross += 1
-                            if crossPt == undefined do crossPt = p1 + (normalize (p2 - p1)) * (rmB.getHitDist (rmB.getClosestHit()))
+                            if crossPt == undefined do crossPt = p1 + (normalize (p2 - p1)) * entry
                         )
                     )
                 )
@@ -389,11 +472,12 @@ _SCRIPT_TEMPLATE = r'''(
         if skipN.count > 10 do s += ", ..."
         s
     )
-    fn ccNeedMeshes nA nB againstMode skipN skipR = (
+    fn ccNeedMeshes nA nB nAll againstMode skipN skipR = (
         if againstMode then (
             if nA < 1 do throw ("No mesh node left in names to check against the against nodes" + (ccSkipText skipN skipR))
             if nB < 1 do throw ("No mesh node left in against to check names against" + (ccSkipText skipN skipR))
-        ) else if nA < 2 do throw ("Need at least two mesh nodes (pass names, select nodes, or leave both empty for all visible geometry)" + (ccSkipText skipN skipR))
+        )
+        if nAll < 2 do throw ("Need at least two mesh nodes (pass names, select nodes, or leave both empty for all visible geometry)" + (ccSkipText skipN skipR))
     )
     -- ray and closest-face grids for one node, built when a measured pair first needs them
     fn ccPrep n m nf bbMin rms mps idx = (
@@ -431,35 +515,30 @@ _SCRIPT_TEMPLATE = r'''(
         if namesIn.count > 0 then (
             setA = for nm in namesIn collect ccResolve nm
             setB = for nm in againstIn collect ccResolve nm
-        ) else if selection.count > 0 then (
+        ) else if selection.count > 1 then (
             setA = for n in selection where ccIsMesh n collect n
         ) else (
             setA = for n in geometry where not n.isHiddenInVpt and ccIsMesh n collect n
         )
         local uniqueNodes = #()
-        for n in setA + setB do (
-            if (findItem uniqueNodes n) > 0 do throw "The same node resolved more than once; use disjoint unique targets"
-            append uniqueNodes n
-        )
+        for n in setA + setB do appendIfUnique uniqueNodes n
         -- Named group heads, dummies, shapes and lights are reported, not measured.
         local skipN = #(), skipR = #(), skipF = #()
         for n in uniqueNodes where not (ccIsMesh n) do (append skipN n; append skipR "not_mesh"; append skipF -1)
-        setA = for n in setA where ccIsMesh n collect n
-        setB = for n in setB where ccIsMesh n collect n
-        ccNeedMeshes setA.count setB.count againstMode skipN skipR
-        local nodes = setA + setB
+        -- A node may be in both sets: it is checked against the others, never itself.
+        local nodes = for n in uniqueNodes where ccIsMesh n collect n
+        local inA = for n in nodes collect ((findItem setA n) > 0)
+        local inB = for n in nodes collect ((findItem setB n) > 0)
+        local count = #(0, 0)
+        for i = 1 to nodes.count do (if inA[i] do count[1] += 1; if inB[i] do count[2] += 1)
+        ccNeedMeshes count[1] count[2] nodes.count againstMode skipN skipR
         if nodes.count > 2000 do throw "Too many nodes; narrow names/against to at most 2000 nodes"
         local bbs = for n in nodes collect #(n.min, n.max)
         -- candidate pairs by padded world bounding boxes
         local pairsI = #(), pairsJ = #()
-        local nA = setA.count
-        if againstMode then (
-            for i = 1 to nA do for j = nA + 1 to nodes.count do if ccBoxOverlap bbs[i] bbs[j] near do (
-                if pairsI.count >= %(max_pairs)s do throw "Too many candidate pairs; narrow names/against or raise max_pairs"
-                append pairsI i; append pairsJ j
-            )
-        ) else (
-            for i = 1 to nA do for j = i + 1 to nA do if ccBoxOverlap bbs[i] bbs[j] near do (
+        for i = 1 to nodes.count do for j = i + 1 to nodes.count do (
+            local wanted = not againstMode or (inA[i] and inB[j]) or (inB[i] and inA[j])
+            if wanted and (ccBoxOverlap bbs[i] bbs[j] near) do (
                 if pairsI.count >= %(max_pairs)s do throw "Too many candidate pairs; narrow names/against or raise max_pairs"
                 append pairsI i; append pairsJ j
             )
@@ -487,9 +566,9 @@ _SCRIPT_TEMPLATE = r'''(
         local keep = for k = 1 to pairsI.count where valid[pairsI[k]] and valid[pairsJ[k]] collect k
         pairsI = for k in keep collect pairsI[k]
         pairsJ = for k in keep collect pairsJ[k]
-        local liveA = 0, liveB = 0
-        for i in valid do (if i <= nA then (liveA += 1) else (liveB += 1))
-        ccNeedMeshes liveA liveB againstMode skipN skipR
+        count = #(0, 0)
+        for i in valid do (if inA[i] do count[1] += 1; if inB[i] do count[2] += 1)
+        ccNeedMeshes count[1] count[2] valid.numberSet againstMode skipN skipR
         local measured = 0, reported = #{}
         local ss = stringStream ""
         if not late do (
@@ -503,8 +582,8 @@ _SCRIPT_TEMPLATE = r'''(
                 if not late do (
                     if rms[i] == undefined do closed[i] = ccPrep nodes[i] meshes[i] faces[i] bbs[i][1] rms mps i
                     if rms[j] == undefined do closed[j] = ccPrep nodes[j] meshes[j] faces[j] bbs[j][1] rms mps j
-                    local ab = ccOneWay meshes[i] bbs[j] rms[j] mps[j] closed[j] tol near eps t0 budget
-                    local ba = if ab == undefined then undefined else ccOneWay meshes[j] bbs[i] rms[i] mps[i] closed[i] tol near eps t0 budget
+                    local ab = ccOneWay meshes[i] rms[i] closed[i] bbs[j] rms[j] mps[j] closed[j] tol near eps t0 budget
+                    local ba = if ab == undefined then undefined else ccOneWay meshes[j] rms[j] closed[j] bbs[i] rms[i] mps[i] closed[i] tol near eps t0 budget
                     if ba == undefined then (late = true) else (
                         measured += 1
                         reported[i] = true; reported[j] = true

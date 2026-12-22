@@ -30,6 +30,12 @@ def _derived(kind, doc):
     return wrap
 
 
+def _fixed(self, name, value):
+    kind = type(self).__name__
+    raise AttributeError(kind + " does not change in place, and the node it came from would not see it. Assign a "
+                         "whole one: node.pos = (x, y, 5), or node.pos += (0, 0, 5) to move by an offset.")
+
+
 def _number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
@@ -47,6 +53,8 @@ class Point3(tuple):
     x = _field(0, "float", "The x component.")
     y = _field(1, "float", "The y component.")
     z = _field(2, "float", "The z component.")
+    __setattr__ = _fixed
+    __setitem__ = _fixed
 
     def __add__(self, other):
         try:
@@ -128,6 +136,7 @@ class Box(tuple):
 
     min = _field(0, "_mx.Point3", "The corner with the smallest x, y and z.")
     max = _field(1, "_mx.Point3", "The corner with the largest x, y and z.")
+    __setattr__ = _fixed
 
     @_derived("_mx.Point3", "The middle of the box.")
     def center(self):
@@ -158,6 +167,7 @@ class Matrix(tuple):
     y_axis = _field(1, "_mx.Point3", "The Y axis: its direction, and its scale as its length.")
     z_axis = _field(2, "_mx.Point3", "The Z axis: its direction, and its scale as its length.")
     pos = _field(3, "_mx.Point3", "The position.")
+    __setattr__ = _fixed
 
     def transform_point(self, point):
         """transform_point(self, point: _mx.Point3) -> _mx.Point3
@@ -199,6 +209,8 @@ class Color(tuple):
     r = _field(0, "float", "Red, 0-1.")
     g = _field(1, "float", "Green, 0-1.")
     b = _field(2, "float", "Blue, 0-1.")
+    __setattr__ = _fixed
+    __setitem__ = _fixed
 
     @_derived("str", "The color as '#rrggbb', each channel clipped to 0-1.")
     def hex(self):

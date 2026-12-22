@@ -143,7 +143,8 @@ _MESSAGE_HINT_RULES: tuple[tuple[re.Pattern[str], ToolHint], ...] = (
         },
     ),
     (
-        re.compile(r"\bnot found\b|\bunknown (object|node|material)\b", re.IGNORECASE),
+        re.compile(r"^(?!.*\b(class|plugin|file)\b.*\bnot found\b).*\bnot found\b|\bunknown (object|node|material)\b(?! class)",
+                   re.IGNORECASE | re.DOTALL),
         {
             "message": (
                 "Target was not found. Use query_scene(action=filter) or "
@@ -179,7 +180,7 @@ _MESSAGE_HINT_RULES: tuple[tuple[re.Pattern[str], ToolHint], ...] = (
         },
     ),
     (
-        re.compile(r"unknown action:|unsupported |missing (required )?param", re.IGNORECASE),
+        re.compile(r"unknown action:|\bunsupported (?!operand)|missing (required )?param", re.IGNORECASE),
         {
             "message": "Bad action or parameter. Re-read the tool schema and retry with valid args.",
         },
@@ -298,6 +299,10 @@ def resolve_error_hint(
         message = str(raw_result.get("error") or raw_result.get("message") or "")
 
     if not message:
+        return None
+    # A line of a script failed: the message is Python's, or carries the hint of the tool it called.
+    details = error.get("details") if error else None
+    if tool_name == "run_python" and isinstance(details, dict) and "line" in details:
         return None
 
     for pattern, hint in _MESSAGE_HINT_RULES:

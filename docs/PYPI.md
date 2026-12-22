@@ -3,10 +3,9 @@
 Connect AI agents to **Autodesk 3ds Max** through the [Model Context Protocol](https://modelcontextprotocol.io).
 
 Ask in natural language; the agent creates objects, builds materials, drives modifiers and
-controllers, captures viewports, and inspects plugins. By default it works through one tool,
-`run_python`, writing Python scripts against an API with about 180 tools behind it, so the tool
-list takes about 2k tokens of context. The `full` profile lists every tool to the client
-directly instead.
+controllers, captures viewports, and inspects plugins. It works through one tool, `run_python`,
+writing Python scripts against an API with about 180 tools behind it, so the tool list takes
+about 2k tokens of context.
 
 - **Native bridge** — a C++ plugin for 3ds Max 2023–2027, no MAXScript polling
 - **Scripts inside 3ds Max** — a script runs in Max's own Python with `sdk`, the scene object model bound from the SDK, and everything it changes is one undo step
@@ -28,13 +27,12 @@ pip install 3dsmax-mcp
 ```
 
 `3dsmax-mcp-install` deploys the native bridge plugin into Autodesk's `ApplicationPlugins`
-directory, asks which MCP tool profile to expose (`code` is the default), writes user config,
-and registers the server with the AI clients it can find. `3dsmax-mcp-install --tool-profile full`
-chooses one without the prompt. **Restart 3ds Max afterwards** so the plugin loads.
+directory, writes user config, and registers the server with the AI clients it can find.
+**Restart 3ds Max afterwards** so the plugin loads.
 
 **Requirements:** Windows · Python 3.13+ · 3ds Max 2023–2027
 
-Manual MCP client setup, tool profiles, security and architecture notes are documented in
+Manual MCP client setup, security and architecture notes are documented in
 [docs/ADVANCED.md](https://github.com/cl0nazepamm/3dsmax-mcp/blob/master/docs/ADVANCED.md).
 
 ---
@@ -69,9 +67,8 @@ pip install 3dsmax-mcp -i https://pypi.tuna.tsinghua.edu.cn/simple
 3dsmax-mcp-install
 ```
 
-`3dsmax-mcp-install` 会让你选择 MCP 工具配置（默认 `code`），把原生桥接插件部署到 Autodesk 的
-`ApplicationPlugins` 目录、写入用户配置，并尽可能自动注册到已安装的 AI 客户端。也可以用
-`3dsmax-mcp-install --tool-profile full` 直接指定。**装完请重启 3ds Max**，插件才会加载。
+`3dsmax-mcp-install` 会把原生桥接插件部署到 Autodesk 的 `ApplicationPlugins` 目录、写入用户配置，
+并尽可能自动注册到已安装的 AI 客户端。**装完请重启 3ds Max**，插件才会加载。
 
 **环境要求：** Windows · Python 3.13+ · 3ds Max 2023–2027
 

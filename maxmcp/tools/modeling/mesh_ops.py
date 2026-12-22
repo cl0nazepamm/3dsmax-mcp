@@ -11,9 +11,11 @@ import base64
 import os
 import tempfile
 import uuid
-from typing import Any
+from array import array
+from typing import Any, Optional, Union
 
 from ...server import client, mcp
+from ...core.arrays import IndexRows, NumberRows, Shared, polygons, rows
 from ...core.coerce import DictList, DictValue
 from ...core.maxscript import name_in_use, name_literal, safe_string
 from ._mesh import (MESH_FUNCTIONS, integer, point, resolve_script, run_mesh_script,
@@ -327,7 +329,7 @@ def mesh_edit(
         format "DONE|%|%|%\\n" (mcHandle obj) (mcCounts mesh) wasConverted to:out
         out as string
     )''', resolve=resolve_script(name, handle, convert_check), expected_mesh=expected_mesh,
-        undo="MCP mesh edit", finish=f"try ({selection_ui or 'true'}) catch (); completeredraw()")
+        undo="MCP mesh edit", finish=selection_ui and f"try ({selection_ui}) catch ()")
     raw = mesh["output"]
     result = {"name":name, "steps":[]}
     for line in raw.splitlines():
@@ -341,19 +343,36 @@ def mesh_edit(
 
 
 @mcp.tool()
-def create_mesh(name: str, vertices: list[list[float]], faces: list[list[int]]) -> dict[str, Any]:
-    """Create an Editable Poly from explicit WORLD vertices and ordered polygon faces.
+def create_mesh(name: str, vertices: NumberRows, faces: Optional[IndexRows] = None,
+                uvs: Union[NumberRows, float, None] = None, smooth: float = 0, weld: Optional[float] = None,
+                material_ids: Optional[list[int]] = None, pivot: Optional[list[float]] = None) -> dict[str, Any]:
+    """Create one Editable Poly from computed geometry, in world space. A million faces take a few seconds.
 
-    faces use 1-based vertex IDs, at least three distinct IDs each. Counterclockwise
-    winding viewed from outside gives outward normals. Supports quads and n-gons;
-    no forced triangulation. Useful for curved furniture, lofted sections, and custom
-    architectural details; then refine through inspect_mesh/mesh_edit.
-    Rejects an existing name. Creation is one undo step with rollback on error.
+    Two ways to say it:
+      vertices + faces: [x, y, z] points and polygons of 1-based vertex IDs. Topology is taken as given: an edge
+        with more than two faces, or a face that uses a vertex twice, is an error that names the face.
+      vertices alone, as polygons: [[[x, y, z], [x, y, z], [x, y, z]], ...]. No numbering: points that coincide are
+        joined, solids that touch stay separate shells, faces without an area are left out. The easy way to put
+        many boxes, bars or panels in one mesh.
+    Triangles, quads and n-gons, concave ones too. Counterclockwise seen from outside; faces wound against the rest
+    of their part are turned round.
+    uvs (map channel 1): a number is the size in scene units one repeat of a texture covers, projected from six
+      sides (box mapping at real size); or [u, v] pairs, one per vertex or one per face corner in the order of faces.
+    smooth: angle in degrees up to which neighbouring faces shade as one surface; 0 is faceted, 30-60 suits curved
+      forms with real corners.
+    weld: joins points up to this far apart (scene units) and handles crowded edges as polygons do.
+    material_ids: one 1-based ID per face, for a Multi/Sub-Object material.
+    pivot: world point; the middle of the bounding box when omitted.
+    Returns the handle, counts and mesh_token for mesh_edit. counts also says what was found and put right, when
+    there is any: open_edges, flipped_faces, inward_parts (closed parts that are inside out), loose_vertices,
+    welded_vertices, dropped_faces.
+    Rejects an existing name. One undo step; nothing is created on an error.
     """
-    return _create_mesh(name, vertices, faces)
+    return _create_mesh(name, vertices, faces, uvs=uvs, smooth=smooth, weld=weld, material_ids=material_ids, pivot=pivot)
 
 
-def _create_mesh(name: str, vertices: list[list[float]], faces: list[list[int]], *,
+def _create_mesh(name: str, vertices: Any, faces: Any = None, *, uvs: Any = None, smooth: float = 0,
+                 weld: float | None = None, material_ids: Any = None, pivot: Any = None,
                  before_accept: str = "") -> dict[str, Any]:
     """Internal construction hook runs within the creation hold.
 
@@ -361,31 +380,55 @@ def _create_mesh(name: str, vertices: list[list[float]], faces: list[list[int]],
     argument. Persistent builders can attach their definition before acceptance.
     """
     if not name.strip(): raise ValueError("name is required")
-    if not 3 <= len(vertices) <= 50000 or not 1 <= len(faces) <= 50000:
-        raise ValueError("Use 3-50000 vertices and 1-50000 faces")
-    verts = [vector(v, f"vertices[{i}]") for i,v in enumerate(vertices)]
-    center = [(min(p[i] for p in verts)+max(p[i] for p in verts))*0.5 for i in range(3)]
-    local_verts = [[p[i]-center[i] for i in range(3)] for p in verts]
-    for i,face in enumerate(faces):
-        if not isinstance(face,(list,tuple)) or len(face) < 3:
-            raise ValueError(f"faces[{i}] needs at least three distinct IDs")
-        for v in face: integer(v, f"faces[{i}] vertex ID", high=len(verts))
-        if len(set(face)) != len(face): raise ValueError(f"faces[{i}] repeats a vertex ID")
-    if sum(map(len,faces)) > 500000:
-        raise ValueError("Use at most 500000 polygon corners")
-    v_literal = "#(" + ",".join(point(v) for v in local_verts) + ")"
-    f_literal = "#(" + ",".join("#("+",".join(map(str,f))+")" for f in faces) + ")"
+    build: dict[str, Any] = {"name": name}
+    if faces is None:  # polygons of points
+        given = polygons(vertices)
+        points, degrees = given.points, given.sizes
+        corners, base = array("i", range(len(points))), 0
+        build["weld"] = True
+        if uvs is not None and not isinstance(uvs, (int, float)) and len(uvs) == len(degrees) != len(points):
+            uvs = [pair for polygon in uvs for pair in polygon]  # nested as the polygons are
+    else:
+        points, table = rows(vertices, "vertices", 3), rows(faces, "faces")
+        degrees, corners, base = table.sizes, table.values, table.base
+    arrays = {"points": points.values, "degrees": degrees, "corners": corners}
+    if weld is not None:
+        if isinstance(weld, bool) or not isinstance(weld, (int, float)) or not 0 <= weld < math.inf:
+            raise ValueError("weld is a distance in scene units")
+        build["weld"] = weld
+    if isinstance(uvs, (int, float)) and not isinstance(uvs, bool):
+        if not 0 < uvs < math.inf:
+            raise ValueError("uvs is a size above 0, or a list of [u, v]")
+        build["uv_size"] = uvs
+    elif uvs is not None:
+        pairs = rows(uvs, "uvs", 2)
+        if len(pairs) not in (len(points), len(corners)):
+            raise ValueError(f"uvs has {len(pairs)} entries; it takes one per vertex ({len(points)}) or one per face "
+                             f"corner ({len(corners)})")
+        arrays["uvs"] = pairs.values
+    if isinstance(smooth, bool) or not isinstance(smooth, (int, float)) or not 0 <= smooth <= 180:
+        raise ValueError("smooth must be an angle from 0 to 180 degrees")
+    if smooth:
+        build["smooth"] = smooth
+    if material_ids is not None:
+        if len(material_ids) != len(degrees):
+            raise ValueError(f"material_ids has {len(material_ids)} entries; it takes one per face ({len(degrees)})")
+        try:
+            arrays["material_ids"] = array("i", material_ids)
+        except (TypeError, OverflowError):
+            raise ValueError("material_ids holds whole numbers from 1") from None
+        if min(material_ids) < 1 or max(material_ids) > 65535:
+            raise ValueError("material_ids holds whole numbers from 1 to 65535")
+    if pivot is not None:
+        build["pivot"] = vector(pivot, "pivot")
     # The bridge owns the "MCP create mesh" hold and cancels it on any failure.
-    mesh = run_mesh_script(client, f'''(
-        {MESH_FUNCTIONS}
-        if {name_in_use(name_literal(name))} do throw "A node with this name already exists"
-        local obj = Editable_Mesh name:"{safe_string(name)}" pos:{point(center)}
-        convertToPoly obj
-        local mesh = obj.baseobject
-        for p in {v_literal} do polyop.createVert mesh p
-        for f in {f_literal} do (local faceId = polyop.createPolygon mesh f; if faceId == undefined or faceId == 0 do throw "Could not create polygon; check winding and topology")
-        update obj
-        {before_accept or 'true'}
-        (mcHandle obj) + "\\n" + (mcCounts mesh)
-    )''', undo="MCP create mesh", finish="completeredraw()")
-    return {"name":name,"handle":mesh["handle"],"counts":_counts(mesh["output"]),"mesh_token":mesh["mesh_token"]}
+    script = f"{MESH_FUNCTIONS}\n{before_accept}\n\"\"" if before_accept else ""
+    with Shared(arrays) as shared:
+        mesh = run_mesh_script(client, script, undo="MCP create mesh",
+                               build={**build, "base": base, "memory": shared.name, "arrays": shared.places})
+    result = {"name": name, "handle": mesh["handle"], "counts": mesh["built"], "mesh_token": mesh["mesh_token"]}
+    inward = mesh["built"].get("inward_parts")
+    if inward:
+        result["warnings"] = [f"{name}: {inward} closed part{'s are' if inward > 1 else ' is'} inside out, the faces look "
+                              "inward; give the points of each face the other way round unless it is seen from inside"]
+    return result

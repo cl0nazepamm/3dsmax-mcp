@@ -5,7 +5,8 @@
     import maxmcp.mx as mx
     box = mx.box("Block", width=100, length=60, height=40, pos=(0, 0, 0))
 
-run_script(code) runs a whole mx script as one undo step, rolled back if it raises.
+run_script(code) runs an mx script as one undo step. If it raises, the statements before the failing
+one stay done and only that one is undone. What a script defines stays for the next one of its session.
 Requires a bridge that exports mcp_bridge_call and the Python version the tool layer's
 compiled dependencies were built for.
 """

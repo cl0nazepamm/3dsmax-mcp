@@ -10,7 +10,11 @@ WPARAM MainThreadExecutor::s_execute_cookie_ = 0;
 std::atomic<DWORD> MainThreadExecutor::s_main_thread_id_{0};
 bool MainThreadExecutor::s_executing_ = false;
 std::atomic<void (*)()> MainThreadExecutor::s_after_work_{nullptr};
-std::deque<std::shared_ptr<MainThreadExecutor::WorkItem>> MainThreadExecutor::s_deferred_;
+std::atomic<bool (*)()> MainThreadExecutor::s_hold_{nullptr};
+std::atomic<bool> MainThreadExecutor::s_held_{false};
+std::deque<std::shared_ptr<MainThreadExecutor::WorkItem>> MainThreadExecutor::s_queue_;
+std::chrono::steady_clock::duration MainThreadExecutor::s_stretch_{};
+long long MainThreadExecutor::s_turn_since_ms_ = 0;
 std::mutex MainThreadExecutor::s_waiting_mutex_;
 std::unordered_map<UINT64, std::shared_ptr<MainThreadExecutor::WorkItem>> MainThreadExecutor::s_waiting_;
 UINT64 MainThreadExecutor::s_last_id_ = 0;
@@ -119,7 +123,7 @@ void MainThreadExecutor::StopAccepting() {
             WorkItem& item = *entry.second;
             std::lock_guard<std::mutex> item_lock(item.mutex);
             if (item.started || item.completed) continue;
-            // Cancelled, so a queued or deferred copy never runs it.
+            // Cancelled, so a queued copy never runs it.
             item.cancelled = true;
             item.work = nullptr;
             item.error = true;
@@ -150,9 +154,13 @@ void MainThreadExecutor::Shutdown() {
         heartbeat_timer_ = nullptr;
     }
     if (hwnd_) {
-        DestroyWindow(hwnd_);
+        DestroyWindow(hwnd_);  // and its turn timer
         hwnd_ = nullptr;
     }
+    s_queue_.clear();
+    s_stretch_ = {};
+    s_turn_since_ms_ = 0;
+    s_held_.store(false, std::memory_order_release);
     s_heartbeat_ms_.store(0, std::memory_order_release);
     if (wndclass_atom_) {
         UnregisterClass(L"MCPBridgeExecutor", GetModuleHandle(nullptr));
@@ -231,7 +239,7 @@ std::string MainThreadExecutor::ExecuteSync(
             // A timed-out queued mutation must never execute later, after the
             // caller has left (its lambda may also capture stack references).
             // Drop the closure now, while its request is still in flight: the
-            // item itself may wait in the queue or s_deferred_ much longer,
+            // item itself may wait in the queue much longer,
             // past a core reload, and must not keep anything of the core.
             item->cancelled = true;
             item->work = nullptr;
@@ -268,6 +276,17 @@ LRESULT CALLBACK MainThreadExecutor::WndProc(
         if (wp == s_execute_cookie_) {
             s_heartbeat_ms_.store(SteadyNowMs(), std::memory_order_release);
             s_beat_posted_ms_.store(0, std::memory_order_release);
+            if (!s_executing_) Held();
+            if (s_turn_since_ms_ != 0 && SteadyNowMs() - s_turn_since_ms_ >= kLongestTurnMs) EndTurn(hwnd);
+        }
+        return 0;
+    }
+
+    if (msg == WM_TIMER && wp == kTurnTimer) {
+        const long long theirs = std::chrono::duration_cast<std::chrono::milliseconds>(s_stretch_).count();
+        if (s_turn_since_ms_ == 0 || !UserIsWorking() ||
+            SteadyNowMs() - s_turn_since_ms_ >= (std::min)(theirs, kLongestTurnMs)) {
+            EndTurn(hwnd);
         }
         return 0;
     }
@@ -288,23 +307,60 @@ LRESULT CALLBACK MainThreadExecutor::WndProc(
         // Delivered by a nested message pump while another item is running
         // (SDK work can pump: progress UI, redraws, deferred plugin loads).
         // Running it here would interleave theHold transactions on the global
-        // undo system. Defer; the outer invocation drains after its item.
-        if (s_executing_) {
-            s_deferred_.push_back(std::move(item));
-            return 0;
-        }
-
-        s_executing_ = true;
-        RunWorkItem(item);
-        while (!s_deferred_.empty()) {
-            auto next = std::move(s_deferred_.front());
-            s_deferred_.pop_front();
-            RunWorkItem(next);
-        }
-        s_executing_ = false;
+        // undo system. It waits; the outer invocation runs it after its item.
+        s_queue_.push_back(std::move(item));
+        if (!s_executing_ && s_turn_since_ms_ == 0) RunQueue(hwnd);
         return 0;
     }
     return DefWindowProc(hwnd, msg, wp, lp);
+}
+
+bool MainThreadExecutor::Held() {
+    const auto under_way = s_hold_.load(std::memory_order_acquire);
+    const bool held = under_way && under_way();
+    s_held_.store(held, std::memory_order_release);
+    return held;
+}
+
+void MainThreadExecutor::RunQueue(HWND hwnd) {
+    while (!s_queue_.empty()) {
+        if (Held()) {
+            SetTimer(hwnd, kTurnTimer, kHeldPollMs, nullptr);  // without one the heartbeat asks again
+            s_turn_since_ms_ = SteadyNowMs();
+            return;
+        }
+        if (s_stretch_ >= std::chrono::milliseconds(kStretchMs)) {
+            if (SetTimer(hwnd, kTurnTimer, kTurnPollMs, nullptr)) {
+                s_turn_since_ms_ = SteadyNowMs();
+                return;
+            }
+            s_stretch_ = {};  // no timer to be had: go on rather than stop
+        }
+        const auto item = std::move(s_queue_.front());
+        s_queue_.pop_front();
+        const auto started = std::chrono::steady_clock::now();
+        s_executing_ = true;
+        RunWorkItem(item);
+        s_executing_ = false;
+        s_stretch_ += std::chrono::steady_clock::now() - started;
+    }
+}
+
+void MainThreadExecutor::EndTurn(HWND hwnd) {
+    KillTimer(hwnd, kTurnTimer);
+    s_turn_since_ms_ = 0;
+    if (s_executing_) return;  // a timer message that is not ours, inside an item's own message loop
+    s_stretch_ = {};
+    RunQueue(hwnd);
+}
+
+// Whether the user's last input is fresh and went to this 3ds Max.
+bool MainThreadExecutor::UserIsWorking() {
+    DWORD process = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &process);
+    LASTINPUTINFO last = {sizeof(last)};
+    return process == GetCurrentProcessId() && GetLastInputInfo(&last) &&
+           GetTickCount() - last.dwTime < kUserIdleMs;
 }
 
 void MainThreadExecutor::RunWorkItem(const std::shared_ptr<WorkItem>& item) {
@@ -381,6 +437,7 @@ MainThreadExecutor::Health MainThreadExecutor::GetHealth() const {
     health.executor_window_hung = hwnd != nullptr && IsHungAppWindow(hwnd) != FALSE;
 
     health.heartbeat_age_ms = HeartbeatAgeMs();
+    health.held = s_held_.load(std::memory_order_acquire);
 
     const auto now = std::chrono::steady_clock::now();
     auto age_ms = [&now](std::chrono::steady_clock::time_point since) {

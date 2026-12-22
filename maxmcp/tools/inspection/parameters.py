@@ -48,8 +48,9 @@ def parameters(
       anything changes, with the owner's parameter list and a suggestion.
 
     Values (MAXScript units): distances in scene units, angles in degrees,
-    percentages 0-100, frames for times, colors [r, g, b(, a)] as 0-1 floats or
-    "#rrggbb". Ints with choices take the choice's name ("Z", "Fractal").
+    type percent 0-100, frames for times, colors [r, g, b(, a)] as 0-1 floats or
+    "#rrggbb". A float is as stored: with units "1 = 100%", the UI's 6 % is 0.06.
+    Ints with choices take the choice's name ("Z", "Fractal").
     Transform subanims (gizmo, Lathe's axis) take {"position", "rotation" (degrees),
     "scale"}, any part. Map/material slots take null, {"handle": n},
     {"class": "Noise", "name": ..., "params": {...}} built in place (nested as deep

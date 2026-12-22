@@ -194,7 +194,7 @@ std::string Health(const std::string& clientSessionId) {
     else if (ex.shutting_down) state = "shutting_down";
     else if (ex.running) state = "busy_mcp";        // a bridge request is executing on it
     else if (!heartbeatKnown) state = "unknown";    // no heartbeat: callers fall back to ping
-    else if (heartbeatStale) state = "busy_other";  // stopped pumping outside the bridge
+    else if (heartbeatStale || ex.held) state = "busy_other";  // stopped pumping outside the bridge, or renders
     else state = "responsive";
 
     json result;
@@ -216,6 +216,7 @@ std::string Health(const std::string& clientSessionId) {
         {"heartbeatAgeMs", ex.heartbeat_age_ms < 0 ? json(nullptr) : json(ex.heartbeat_age_ms)},
         {"heartbeatPeriodMs", MainThreadExecutor::kHeartbeatMs},
         {"windowHung", ex.executor_window_hung},
+        {"rendering", ex.held},  // a render the bridge did not start; requests wait for its end
     };
     json running = nullptr;
     if (ex.running) {

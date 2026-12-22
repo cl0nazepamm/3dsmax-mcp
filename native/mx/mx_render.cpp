@@ -155,7 +155,13 @@ static std::string ErrorText(const json& error) {
 // One request as a pipe client sends it. Max drops a request that waited past
 // its executor's timeout without starting (the main thread stayed busy); that
 // one is sent again, since it never ran.
-static void SendUntilStarted(BridgeCall call, const std::string& type, const json& args, const std::string& tag) {
+// Why a render_scene reply is no finished render, or "".
+static std::string NotFinished(const json& reply) {
+    if (!reply.is_object() || reply.value("status", "") != "stopped") return "";
+    return reply.value("why", "") == "time_limit" ? "it was stopped at its time limit" : "it was stopped";
+}
+
+static json SendUntilStarted(BridgeCall call, const std::string& type, const json& args, const std::string& tag) {
     for (int attempt = 1;; ++attempt) {
         const json request = {{"command", type == "maxscript" ? args.value("code", std::string()) : args.dump()},
                               {"type", type}, {"requestId", tag + "-" + std::to_string(attempt)}, {"protocolVersion", 2}};
@@ -164,7 +170,10 @@ static void SendUntilStarted(BridgeCall call, const std::string& type, const jso
         const char* raw = call(text.c_str(), text.size(), &length);
         const json response = json::parse(raw ? std::string(raw, length) : std::string(), nullptr, false);
         if (!response.is_object()) throw std::runtime_error(type + ": unreadable reply from the bridge");
-        if (response.value("success", false)) return;
+        if (response.value("success", false)) {
+            const json result = response.value("result", json());
+            return (result.is_string)() ? json::parse(result.get<std::string>(), nullptr, false) : result;
+        }
         const std::string error = ErrorText(response.value("error", json()));
         if (error.find("before starting") == std::string::npos) throw std::runtime_error(error);
     }
@@ -182,8 +191,8 @@ static void RenderWhenFree(std::shared_ptr<RenderState> job, BridgeCall call) {
             job->phase = Phase::Posted;
         }
         const auto start = std::chrono::steady_clock::now();
-        SendUntilStarted(call, "native:render_scene", RenderArgs(*job), tag);
-        Finish(*job, {Phase::Posted}, "", SecondsSince(start));
+        const std::string error = NotFinished(SendUntilStarted(call, "native:render_scene", RenderArgs(*job), tag));
+        Finish(*job, {Phase::Posted}, error, SecondsSince(start));
     } catch (const std::exception& e) {
         Finish(*job, {Phase::Queued, Phase::Posted}, e.what(), 0);
     }
@@ -254,7 +263,7 @@ static void RenderInline(RenderState& job) {
     {
         nb::gil_scoped_release release;  // other Python threads run on during the render
         try {
-            NativeJson("native:render_scene", RenderArgs(job));
+            error = NotFinished(NativeJson("native:render_scene", RenderArgs(job)));
         } catch (const std::exception& e) {
             error = e.what();
         }

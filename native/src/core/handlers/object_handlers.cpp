@@ -1,4 +1,5 @@
 #include "mcp_bridge/native_handlers.h"
+#include "mcp_bridge/script_hold.h"
 #include "mcp_bridge/param_codec.h"
 #include "mcp_bridge/handler_helpers.h"
 #include "mcp_bridge/spatial_snapshot.h"
@@ -223,7 +224,7 @@ std::string NativeHandlers::SetObjectProperty(const std::string& params, MCPBrid
                         {{"ignored", json::array({IgnoredTransformPart(node, "move")})},
                          {"message", kTransformIgnoredAdvice}}));
                 }
-                ip->RedrawViews(t);
+                ScriptHold::Redraw(t);
                 return propertyResult("Set pos on " + WideToUtf8(node->GetName()));
             }
             throw std::runtime_error("Cannot parse Point3 from: " + value);
@@ -233,7 +234,7 @@ std::string NativeHandlers::SetObjectProperty(const std::string& params, MCPBrid
             DWORD col;
             if (ParseColor(value, col)) {
                 node->SetWireColor(col);
-                ip->RedrawViews(t);
+                ScriptHold::Redraw(t);
                 return propertyResult("Set wirecolor on " + WideToUtf8(node->GetName()));
             }
             throw std::runtime_error("Cannot parse color from: " + value);
@@ -256,13 +257,13 @@ std::string NativeHandlers::SetObjectProperty(const std::string& params, MCPBrid
 
         if (lprop == "ishidden" || lprop == "hidden") {
             node->Hide(flag ? TRUE : FALSE);
-            ip->RedrawViews(t);
+            ScriptHold::Redraw(t);
             return propertyResult("Set isHidden on " + WideToUtf8(node->GetName()));
         }
 
         if (lprop == "isfrozen" || lprop == "frozen") {
             node->Freeze(flag ? TRUE : FALSE);
-            ip->RedrawViews(t);
+            ScriptHold::Redraw(t);
             return propertyResult("Set isFrozen on " + WideToUtf8(node->GetName()));
         }
 
@@ -289,7 +290,7 @@ std::string NativeHandlers::SetObjectProperty(const std::string& params, MCPBrid
 
         if (baseObj && SetParamByName(baseObj, prop, value, t)) {
             baseObj->NotifyDependents(FOREVER, PART_ALL, REFMSG_CHANGE);
-            ip->RedrawViews(t);
+            ScriptHold::Redraw(t);
             return propertyResult("Set " + prop + " on " + WideToUtf8(node->GetName()));
         }
 
@@ -379,7 +380,7 @@ static std::string DefaultCreateObjectParams(const std::string& type) {
         {"sphere", "radius:25"},
         {"cylinder", "radius:10 height:25"},
         {"cone", "radius1:15 radius2:0 height:25"},
-        {"torus", "radius:20 radius2:5"},
+        {"torus", "radius1:20 radius2:5"},
         {"plane", "length:50 width:50"},
         {"teapot", "radius:15"},
         {"tube", "radius1:15 radius2:10 height:25"},
@@ -393,7 +394,8 @@ static std::string DefaultCreateObjectParams(const std::string& type) {
         {"spindle", "radius:15 height:25 capheight:5"},
         {"capsule", "radius:10 height:25"},
     };
-    auto it = kDefaults.find(ToLowerCopy(type));
+    // Torus_Knot, "Torus Knot" and TorusKnot are one class.
+    auto it = kDefaults.find(ParamCodec::Folded(type));
     return it != kDefaults.end() ? it->second : "";
 }
 
@@ -481,8 +483,11 @@ std::string NativeHandlers::CreateObject(const std::string& params, MCPBridgeGUP
         Interface* ip = GetCOREInterface();
         TimeValue t = ip->GetTime();
 
-        // Find ClassDesc for this type — try geometry first, then all
-        ClassDesc* cd = FindClassDescByName(type, GEOMOBJECT_CLASS_ID);
+        // The class MAXScript calls that (Physical is the camera, although a light's
+        // label says Physical too), else by label: geometry first, then the rest.
+        ClassDesc* cd = ScriptClassDesc(type, {GEOMOBJECT_CLASS_ID, SHAPE_CLASS_ID, LIGHT_CLASS_ID, CAMERA_CLASS_ID,
+                                               HELPER_CLASS_ID, SYSTEM_CLASS_ID});
+        if (!cd) cd = FindClassDescByName(type, GEOMOBJECT_CLASS_ID);
         if (!cd) cd = FindClassDescByName(type, SHAPE_CLASS_ID);
         if (!cd) cd = FindClassDescByName(type, LIGHT_CLASS_ID);
         if (!cd) cd = FindClassDescByName(type, CAMERA_CLASS_ID);
@@ -589,7 +594,7 @@ std::string NativeHandlers::CreateObject(const std::string& params, MCPBridgeGUP
 
         // Notify and redraw
         obj->NotifyDependents(FOREVER, PART_ALL, REFMSG_CHANGE);
-        ip->RedrawViews(t);
+        ScriptHold::Redraw(t);
 
         json created = SpatialSnapshot::BuildCreateObjectResult(node, t, type, posOverride, hasPos, posMode);
         if (typedParams) created["params"] = readback;
@@ -763,7 +768,7 @@ std::string NativeHandlers::TransformObject(const std::string& params, MCPBridge
                 "(constraint, script or expression).",
                 {{"ignored", ignored}, {"message", kTransformIgnoredAdvice}}));
         }
-        ip->RedrawViews(t);
+        ScriptHold::Redraw(t);
 
         json result = SpatialSnapshot::BuildSpatialSnapshot(node, t);
         result["message"] = "Transformed " + WideToUtf8(node->GetName());
@@ -806,7 +811,7 @@ std::string NativeHandlers::SelectObjects(const std::string& params, MCPBridgeGU
             for (INode* n : nodes) {
                 ip->SelectNode(n, FALSE);
             }
-            ip->RedrawViews(ip->GetTime());
+            ScriptHold::Redraw(ip->GetTime());
             return selectionResult(static_cast<int>(nodes.size()),
                 "Selected " + std::to_string(nodes.size()) + " objects").dump();
         }
@@ -820,7 +825,7 @@ std::string NativeHandlers::SelectObjects(const std::string& params, MCPBridgeGU
             if (found.empty()) ThrowUnresolvedNames(resolved, "the selection was not changed.");
             ip->ClearNodeSelection(FALSE);
             for (INode* node : found) ip->SelectNode(node, FALSE);
-            ip->RedrawViews(ip->GetTime());
+            ScriptHold::Redraw(ip->GetTime());
             json result = selectionResult(static_cast<int>(found.size()),
                 "Selected " + std::to_string(found.size()) + " of " +
                 std::to_string(names.size()) + " objects");
@@ -850,7 +855,7 @@ std::string NativeHandlers::SelectObjects(const std::string& params, MCPBridgeGU
                     found++;
                 }
             }
-            ip->RedrawViews(ip->GetTime());
+            ScriptHold::Redraw(ip->GetTime());
 
             std::string desc = !pattern.empty() && !className.empty()
                 ? ("matching \"" + pattern + "\" of class " + className)
@@ -915,7 +920,7 @@ std::string NativeHandlers::SetVisibility(const std::string& params, MCPBridgeGU
             count++;
         }
 
-        GetCOREInterface()->RedrawViews(GetCOREInterface()->GetTime());
+        ScriptHold::Redraw(GetCOREInterface()->GetTime());
 
         json result;
         result["action"] = action;
@@ -1026,7 +1031,7 @@ std::string NativeHandlers::CloneObjects(const std::string& params, MCPBridgeGUP
             cloneNames.push_back(WideToUtf8(resultTarget[i]->GetName()));
         }
 
-        ip->RedrawViews(ip->GetTime());
+        ScriptHold::Redraw(ip->GetTime());
 
         json nodes = json::array();
         const TimeValue t = ip->GetTime();

@@ -25,6 +25,11 @@ _VIEW_TYPES = {
     "front": "view_front", "back": "view_back", "left": "view_left",
     "right": "view_right", "top": "view_top", "bottom": "view_bottom",
 }
+# What else the shadings are called, in 3ds Max and elsewhere.
+_SHADING_WORDS = {
+    **dict.fromkeys(("realistic", "shaded", "default", "standard", "solid", "material", "rendered", "high_quality"), "smooth"),
+    **dict.fromkeys(("facets", "faceted"), "flat"), **dict.fromkeys(("wire", "wires"), "wireframe"),
+}
 
 
 def _source(value: str) -> str:
@@ -115,7 +120,8 @@ def agent_viewport(
     capture chooses the agent viewport or visible VFB automatically. Optional crop
     [x,y,width,height] is relative to the VFB client area in physical pixels.
     stop_capture saves the current image first, then stops the owned preview.
-    In run_python, pass the capture/stop_capture result to mx.show(...) to view the image.
+    In run_python, mx.viewport_capture() and mx.viewport_stop_capture() show the image with the reply; a
+    capture made with mx.tools.agent_viewport goes to mx.show(...).
     VFB captures exclude overlapping windows. capture_method=window selects Windows
     window capture for the agent panel; auto prefers its direct Nitrous buffer.
     Both require an open, non-minimized panel; neither activates or uncovers it.
@@ -250,6 +256,7 @@ def set_viewport(
     shading = shading.strip().lower()
     if view not in _VIEW_TYPES:
         raise ValueError(f"view must be one of {', '.join(_VIEW_TYPES)}")
+    shading = _SHADING_WORDS.get(shading, shading)
     levels = {"smooth": "smoothhighlights", "wireframe": "wireframe", "flat": "flat"}
     if shading not in levels:
         raise ValueError("shading must be smooth, wireframe, or flat")
@@ -462,8 +469,8 @@ def capture_viewport(
 ) -> Any:
     """Capture AGENT VIEWPORT when open, otherwise the active view, to a saved file.
 
-    Pass the result to mx.show(...) inside run_python (or read the returned `file` path)
-    to view the capture. return_image is deprecated and ignored — the image is never inlined.
+    In run_python, mx.capture_viewport() shows the image with the reply; a result of
+    mx.tools.capture_viewport goes to mx.show(...). return_image is deprecated and ignored — the image is never inlined.
     source: auto | agent | active. Explicit agent never falls back into a user view.
     capture_method: auto prefers the direct Nitrous buffer, with window capture
     if unavailable; window requests Windows client capture. Both exclude other
@@ -617,6 +624,10 @@ def _require_multi_view_features(data: dict[str, Any], request: dict[str, Any]) 
         missing.append("frame strips")
     if ("shading" in request or "edges" in request) and "shading" not in data:
         missing.append("shading overrides")
+    if "frame_names" in request and "framed_names" not in data:
+        missing.append("framing several objects")
+    if request.get("isolate") and not data.get("isolation_applied"):
+        missing.append("isolating objects")
     if "views" in request and "frames" not in request and "frame_count" not in request \
             and len(data.get("views") or []) != len(request["views"]):
         missing.append("these views (three_quarter, current, directions)")
@@ -640,6 +651,8 @@ def capture_multi_view(
     frame_count: int = 0,
     wait_seconds: int = 50,
     job: str = "",
+    frame_names: StrList | None = None,
+    isolate: bool = False,
 ) -> Any:
     """Capture several views, or one view over time, to a stitched file and return compact metadata.
 
@@ -660,10 +673,10 @@ def capture_multi_view(
     repeat the original call while its job runs.
     capture_method=auto prefers Nitrous with window capture if unavailable;
     window uses Windows client capture for every tile. Both exclude overlapping windows.
-    frame_root frames a named hierarchy. In the agent panel it does not hide other
-    nodes; in legacy active mode it also temporarily isolates that hierarchy.
-    Pass the result to mx.show(...) inside run_python (or read the returned `file` path)
-    to view the grid. return_image is deprecated and ignored — the image is never inlined.
+    frame_root frames a named hierarchy, frame_names several of them; isolate=true hides everything else while the
+    picture is taken, for a subject behind walls or other objects (source=active always does).
+    In run_python, mx.capture() shows the grid with the reply; a result of
+    mx.tools.capture_multi_view goes to mx.show(...). return_image is deprecated and ignored — the image is never inlined.
 
     Use when: verifying scene changes from several angles (preferred after meaningful edits),
     or animation and simulation over time (frames).
@@ -676,20 +689,27 @@ def capture_multi_view(
         _source(source)
         _capture_method(capture_method)
         shading = shading.strip().lower()
+        shading = _SHADING_WORDS.get(shading, shading)
         if shading and shading not in _SHADINGS:
             raise ValueError("shading must be smooth, flat, wireframe or clay")
+        if frame_root and frame_names:
+            raise ValueError("Pass frame_root or frame_names, not both")
         if frames and frame_count:
             raise ValueError("Pass frames or frame_count, not both")
         if capture_method!="auto": payload["capture_method"]=capture_method
         if source!="auto": payload["source"]=source
         if frame_root:
             payload["frame_root"] = frame_root
+        if frame_names:
+            payload["frame_names"] = list(frame_names)
         if views:
             payload["views"] = views
         if shading:
             payload["shading"] = shading
         if edges is not None:
             payload["edges"] = edges
+        if isolate:
+            payload["isolate"] = True
         if frames:
             payload["frames"] = list(frames)
         if frame_count:
@@ -702,7 +722,8 @@ def capture_multi_view(
                              timeout=None, progress=True,
                              context={"capture_method": capture_method, "return_image": return_image,
                                       "request": {k: payload[k] for k in ("views", "shading", "edges", "frames",
-                                                                          "frame_count") if k in payload}})
+                                                                          "frame_count", "frame_names", "isolate")
+                                                  if k in payload}})
     if outcome.running:
         return outcome.running
     capture_method = outcome.context.get("capture_method", capture_method)
@@ -725,6 +746,6 @@ def capture_multi_view(
     result["grid"] = data.get("grid")
     result["framed_root"] = data.get("framed_root")
     for key in ("source","agent_views","restored_agent_viewport","isolation_applied","capture_contract","capture_methods",
-                "occlusion_free","frames","restored_frame","shading","edges"):
+                "occlusion_free","framed_names","frames","restored_frame","shading","edges"):
         if key in data: result[key]=data[key]
     return result

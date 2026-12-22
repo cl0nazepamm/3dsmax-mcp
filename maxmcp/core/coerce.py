@@ -132,3 +132,12 @@ DictValue = Annotated[dict, BeforeValidator(_coerce_dict_value)]
 # choice names). A stringified JSON object is parsed; other text stays the
 # legacy MAXScript-style "key:value" form.
 ParamValues = Annotated[Union[dict[str, Any], str], BeforeValidator(_coerce_dict_value)]
+
+
+# What the light kinds of render_setup are called elsewhere.
+_LIGHT_KINDS = {"rect": "rectangle", "area": "rectangle", "quad": "rectangle", "plane": "rectangle", "disc": "disk"}
+
+
+def light_kind(kind: Any) -> Any:
+    """rectangle for rect, area, quad and plane, disk for disc; any other value as it is."""
+    return _LIGHT_KINDS.get(kind.strip().lower(), kind) if isinstance(kind, str) else kind

@@ -63,13 +63,6 @@ struct Capture {
     std::string token;  // the agent view it shows, so pick/ray/project can refuse a changed view
 };
 
-struct Hit {
-    Node node;
-    nb::object point;
-    nb::object normal;
-    double distance = 0;
-};
-
 constexpr int kMaxWidth = 1600;
 
 nb::object TupleOf(const json& p) {
@@ -603,11 +596,12 @@ void BindViewport(nb::module_& m) {
         .def("__fspath__", [](const Capture& c) { return c.path; })
         .def("__repr__", &CaptureRepr);
 
-    nb::class_<Hit>(m, "Hit", "A pick on the evaluated surface (after modifiers, not the editable base): node, point, normal, distance.")
+    nb::class_<Hit>(m, "Hit", "Where a pick or raycast() met the evaluated surface (after modifiers, not the editable base): node, point, normal, "
+        "distance.")
         .def_ro("node", &Hit::node, "The node hit.")
         .def_prop_ro("point", [](const Hit& h) { return PointObject{h.point}; }, "World hit point (x, y, z).")
         .def_prop_ro("normal", [](const Hit& h) { return PointObject{h.normal}; }, "World surface normal (x, y, z).")
-        .def_ro("distance", &Hit::distance, "Distance from the eye along the ray.")
+        .def_ro("distance", &Hit::distance, "Distance along the ray, from the eye or raycast's origin.")
         .def("__repr__", &HitRepr);
 
     nb::class_<ViewRef>(m, "Viewport", "A viewport, resolved on every call: the user's active view, or the AGENT VIEWPORT.")

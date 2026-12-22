@@ -271,7 +271,7 @@ def set_material_property(
 
     value: a typed value (number, bool, 0-1 color list or "#rrggbb" for a color,
     choice name, {"class": ..., "params": {...}} for a map slot) goes through the
-    parameter model and is read back; a string is a MAXScript literal.
+    parameter model and is read back; any other string is a MAXScript literal.
     """
     if client.native_available:
         payload = {
@@ -333,7 +333,7 @@ def set_material_properties(
     """Set multiple properties on an object's material in a single call.
 
     Typed values go through the parameter model and are read back in `values`;
-    string values are MAXScript literals.
+    string values other than "#rrggbb" are MAXScript literals.
     """
     properties = properties or {}
     if client.native_available:
@@ -866,7 +866,11 @@ def write_osl_shader(
     global_var: str = "",
     properties: dict[str, str] | None = None,
 ) -> str:
-    """Write an OSL shader to disk and create an OSLMap from it."""
+    """Write an OSL shader to disk and create an OSLMap from it.
+
+    shader_name must be the shader's name in osl_code. OSLMap lowercases parameter names: read them with
+    introspect_osl before wiring.
+    """
     if not global_var:
         global_var = "".join(c if c.isalnum() or c == "_" else "_" for c in shader_name)
         if global_var[0].isdigit():

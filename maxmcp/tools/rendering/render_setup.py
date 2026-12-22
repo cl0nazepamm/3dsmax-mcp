@@ -41,18 +41,22 @@ def render_setup(
                                                   renderer the scene had.
       quality="draft"|"preview"|"final"           the preset's sampling level
       settings={"samples": 600, "denoise": True}  neutral names, or the renderer's own
-                                                  parameter names for anything else
+                                                  parameter names for anything else.
+                                                  "device": "gpu"|"cpu" on Arnold.
+                                                  "tone_mapping": "aces"|"none" puts 3ds Max's
+                                                  ACES view on the pictures it saves
       lights=[{"name": "Lamp", "kind": "sphere", "radius": 4, "position": [0, 0, 150],
                "intensity": 800, "unit": "lm", "kelvin": 2700}]
           kind: rectangle (width, height), disk (radius), sphere (radius), cylinder (radius,
           length), point. position, and aim_at or direction for the flat and tube shapes.
-          Color is kelvin or rgb (linear, in the rendering space). Optional preset="led_bulb"|
+          Color is kelvin or rgb ([r, g, b] linear, or "#rrggbb"). Optional preset="led_bulb"|
           "incandescent"|"halogen"|"studio_key"|"cinema_hmi"|"candle"|"monitor"|... sets real
           lumens/nits and Kelvin. Also enabled, cast_shadows, visible, double_sided where supported.
           kind "emitter" makes existing geometry glow: {"kind": "emitter", "name": "Bulbs", "objects":
           ["Globe_*"], "intensity": 800, "unit": "lm", "kelvin": 2700} gives those objects the
           renderer's emissive material. nits is their luminance; lm is what each object emits (its
-          luminance over its own surface area). Calling it again replaces the material.
+          luminance over its own surface area). Calling it again replaces the material. "path": a picture
+          makes a screen or a lit sign of it, its white at that luminance (Arnold, ART, photometric).
       sun={"elevation": 40, "azimuth": 220}       degrees above the horizon, and clockwise
                                                   from +Y (north) toward +X (180, south,
                                                   when omitted); or direction. One of the
@@ -65,6 +69,7 @@ def render_setup(
                                                   lights the scene (an interior, a studio)
       camera={"name": "Cam", "position": [300, -400, 150], "aim_at": [0, 0, 100], "fov": 55,
               "ev": 14.7, "white_balance": 5600}
+          roll: degrees, positive clockwise; a camera aimed elsewhere keeps the roll it has.
           ev (EV100): number, "auto", or named preset ("sunny", "overcast", "studio", "office",
           "interior", "dusk"); or give iso, f_number and shutter (s) / shutter_speed (1/s), plus
           optional exposure_comp (stops). All renderers share the same EV100 sensor calibration
@@ -76,13 +81,16 @@ def render_setup(
                                                   renders through that camera (with its EV100,
                                                   white balance and framing; active viewport when
                                                   omitted) to a JPG and auto-shows the image in
-                                                  run_python. output= sets the file. Use this for
+                                                  run_python. output= sets the file. "time_limit": 60
+                                                  stops it after 60 seconds and keeps the picture so
+                                                  far (status "stopped"); in a script, the script's
+                                                  timeout_s stops it too. Use this for
                                                   camera exposure checks, final stills, or FStorm/ART;
                                                   for interactive perspective look-dev on Octane,
                                                   Arnold, V-Ray or Corona, use agent_viewport(action="render").
 
     A name that already exists is updated, with only the fields given: run the same script
-    again to adjust, e.g. lights=[{"name": "Lamp", "kind": "sphere", "intensity": 400}].
+    again to adjust, e.g. lights=[{"name": "Lamp", "intensity": 400}] (an existing light keeps its kind).
     Lights without a name are always created. Delete with mx.delete.
     A sun, camera or environment without a name goes by its kind (Sun, Camera). Where
     another renderer's object holds that name, it is left alone and this renderer's own
@@ -119,7 +127,10 @@ def _show(result: dict[str, Any]) -> dict[str, Any]:
     """Attach a finished render to the run_python reply, so the image arrives with the result."""
     from ...mx import _runtime
 
-    if result.get("file") and "warning" not in result and result.get("status") != "running":
+    stopped = result.get("status") == "stopped"
+    if stopped:
+        _runtime.warn(result["warning"])  # now: the script may have no time left to report it
+    if result.get("file") and (stopped or "warning" not in result) and result.get("status") != "running":
         if _runtime.show(result["file"]):
             result["shown"] = True
     return result

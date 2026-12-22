@@ -16,10 +16,14 @@
       "environment": "@map"
     },
     "emitter": {
-      "objects": {"material": {"class": [1030429932, 3735928833], "super": "material"}},
-      "set": {"base_weight": 0.0, "reflectivity": 0.0, "emission": 1.0, "emit_color": [1.0, 1.0, 1.0, 1.0]},
+      "objects": {
+        "material": {"class": [1030429932, 3735928833], "super": "material"},
+        "picture": {"class": [576, 0], "super": "texmap", "when": "path"}
+      },
+      "set": {"base_weight": 0.0, "reflectivity": 0.0, "emission": 1.0, "emit_color": [1.0, 1.0, 1.0, 1.0], "emit_color_map": "@picture"},
       "defaults": {"kelvin": 6500},
       "fields": {
+        "path": {"param": "picture.fileName", "extensions": [".png", ".jpg", ".jpeg", ".tif", ".tiff", ".tga", ".bmp", ".exr", ".hdr"]},
         "kelvin": {"param": "emit_kelvin", "min": 3000, "max": 20000},
         "rgb": {"param": "emit_color", "with": {"emit_kelvin": 6500.0}}
       },

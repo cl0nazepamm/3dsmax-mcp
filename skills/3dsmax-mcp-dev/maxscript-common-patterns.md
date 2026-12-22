@@ -1,5 +1,16 @@
 # MAXScript: Common Patterns and Recipes
 
+## Pitfalls
+
+- No parentheses with keyword arguments: `Box width:10`, not `Box() width:10`. Box `width` is X, `length` is Y, `height` is Z.
+- `Noise` is a texture map, `Noisemodifier` the modifier; `Physical` is the camera, `PhysicalMaterial` the material.
+- In a `run_python` script use `gc light:true`: a full `gc()` discards the script's undo records.
+- `snapshotAsMesh` returns a world-space TriMesh: read its vertices in `coordsys world` without applying `node.objectTransform` again, then delete it. Base-cage poly vertices still need the object transform.
+- `getHandleByAnim` returns values like `12345P`: quote them when building JSON.
+- `getDir #temp` is 3ds Max's temp folder, not the system's.
+- Convert .NET strings to MAXScript strings before using string methods.
+- Open Unwrap UVW with `$Box001.modifiers[#Unwrap_UVW].edit()`, not only the `OpenUnwrapUI` macro.
+
 ## Undo Blocks
 
 Wrap scene-modifying operations in `undo` blocks to control granularity. One `undo on (...)` block = one undo entry.

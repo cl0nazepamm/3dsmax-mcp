@@ -1,4 +1,5 @@
 #include "mcp_bridge/native_handlers.h"
+#include "mcp_bridge/script_hold.h"
 #include "mcp_bridge/core_bridge.h"
 #include "mcp_bridge/handler_helpers.h"
 #include "mcp_bridge/node_ref.h"
@@ -773,7 +774,7 @@ std::string NativeHandlers::ScenePatch(const std::string& params, MCPBridgeGUP* 
                     {{"ignored", ignoredRows},
                      {"message", kTransformIgnoredAdvice}}));
             }
-            ip->RedrawViews(time);
+            ScriptHold::Redraw(time);
             result["operations"] = BuildProofArray(plan, time, true);
             for (size_t i = 0; i < plan.size(); ++i) {
                 const auto found = ignored.find(plan[i].index);

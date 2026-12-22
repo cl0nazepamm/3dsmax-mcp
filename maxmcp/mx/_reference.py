@@ -4,21 +4,52 @@ Agents and people read the same text: mx.help("sdk") inside a script, and
 docs/mx-sdk-reference.md, which scripts/codegen/gen_mx_reference.py writes from a running Max.
 The same walk checks the module against the API conventions (lint, check); the
 generator writes nothing while check() reports a problem.
+
+_mx exists only inside 3ds Max. For the MCP server the generator also writes what documents
+it as data (dump, maxmcp/assets/sdk_reference.json); carried() makes a module of that data
+which reads like _mx here, so a page or an error is the same text in both.
 """
 
 from __future__ import annotations
 
 import difflib
 import inspect
+import json
 import re
+from functools import lru_cache
+from types import ModuleType
 from typing import Any
 
+from ..assets import ASSETS
+
+DATA = ASSETS / "sdk_reference.json"
+
 _SIGNATURE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\(.*\)( -> .+)?$")
+_UNION = re.compile(r"typing\.(Optional|Union)\[")
+
+
+def _unions(text: str) -> str:
+    """`X | None` and `A | B` where the nanobind of 3ds Max 2023 writes typing.Optional[X] and typing.Union[A, B]."""
+    found = _UNION.search(text)
+    while found:
+        types, depth, begin, end = [], 0, found.end(), found.end()
+        while end < len(text) and (depth or text[end] != "]"):
+            depth += {"[": 1, "]": -1}.get(text[end], 0)
+            if text[end] == "," and not depth:
+                types.append(text[begin:end].strip())
+                begin = end + 1
+            end += 1
+        types.append(text[begin:end].strip())
+        if found.group(1) == "Optional":
+            types.append("None")
+        text = text[:found.start()] + " | ".join(types) + text[end + 1:]
+        found = _UNION.search(text)
+    return text
 
 
 def _split(doc: str | None) -> tuple[list[str], str]:
     """(signature lines, text) of a nanobind docstring: signatures first, then a blank line."""
-    lines = (doc or "").strip().splitlines()
+    lines = _unions(doc or "").strip().splitlines()
     signatures: list[str] = []
     while lines and _SIGNATURE.match(lines[0].strip()):
         signatures.append(lines.pop(0).strip())
@@ -73,7 +104,7 @@ def _property_type(cls: type, name: str, prop: property) -> str:
         first = (text or "").strip().splitlines()[0] if (text or "").strip() else ""
         match = _GETTER.match(first)
         if match:
-            return match.group(1)
+            return _unions(match.group(1))
     return ""
 
 
@@ -129,6 +160,22 @@ def _function_block(name: str, fn: Any) -> list[str]:
     out += [f"`{extra}`  " for extra in signatures[1:]]
     out += ["", text or "(no description)", ""]
     return out
+
+
+def catalog(module: Any) -> list[tuple[str, str, str, str]]:
+    """(name, summary, text, "sdk") of the module's functions and collections, for mx.find_tools."""
+    entries = []
+    for name in _public(sorted(dir(module))):
+        value = getattr(module, name)
+        kind = _kind(value, module)
+        if kind == "function":
+            _, text = _split(value.__doc__)
+        elif kind == "collection":
+            text = (type(value).__doc__ or "").strip()
+        else:
+            continue
+        entries.append((f"sdk.{name}", _summary(text) if text else "", text, "sdk"))
+    return entries
 
 
 def reference(module: Any, title: str = "sdk") -> str:
@@ -195,6 +242,22 @@ def _index(module: Any) -> str:
     return "\n".join(lines)
 
 
+def _members(module: Any, owner: Any) -> dict[str, Any]:
+    """What `owner` (the module, a class, a collection) offers, by name and as defined.
+
+    A property is not read, so a page never depends on the scene. What comes with Python (an exception's args,
+    a tuple's count) is left out: it differs between the Pythons that 3ds Max embeds.
+    """
+    if owner is module:
+        found = dict(vars(module))
+    else:
+        found = {}
+        for cls in reversed((owner if inspect.isclass(owner) else type(owner)).__mro__):
+            if cls.__module__ != "builtins":
+                found.update(vars(cls))
+    return {name: value for name, value in found.items() if not name.startswith("_") or name in COLLECTION_MEMBERS}
+
+
 def help_text(module: Any, path: str) -> str:
     """mx.help("sdk"), mx.help("sdk.*"), mx.help("sdk.create"), mx.help("sdk.Node"), mx.help("sdk.Node.pos")."""
     parts = path.split(".")[1:]
@@ -216,26 +279,127 @@ def help_text(module: Any, path: str) -> str:
         return "\n".join(lines)
     owner: Any = module
     for index, part in enumerate(parts):
-        if not hasattr(owner, part):
-            names = _public(sorted(dir(owner)))
+        members = _members(module, owner)
+        if part not in members:
+            names = _public(sorted(members))
             close = difflib.get_close_matches(part, names, n=1)
             where = ".".join(["sdk"] + parts[:index])
             raise LookupError(f"{'.'.join(['sdk'] + parts[:index + 1])} does not exist"
-                              + (f"; did you mean {where}.{close[0]}?" if close else f"; {where} has: {', '.join(names)}"))
-        parent, owner = owner, getattr(owner, part)
+                              + (f"; did you mean {where}.{close[0]}?" if close else
+                                 f"; {where} has: {', '.join(names)}" if names else f"; {where} has no members"))
+        parent, owner = owner, members[part]
     name = parts[-1]
     if _is_collection(module, owner):
         cls = type(owner)
         return "\n".join([f"collection {name}: {(cls.__doc__ or '').strip()}", ""] + _collection_lines(name, cls))
     if inspect.isclass(owner):
         return "\n".join([f"class {name}: {(owner.__doc__ or '').strip()}", ""] + _member_lines(owner))
-    member = vars(parent).get(name) if inspect.isclass(parent) else None
-    if isinstance(member, property):
-        kind = _property_type(parent, name, member)
-        settable = "settable" if member.fset is not None else "read-only"
-        return (f".{name}" + (f" -> {kind}" if kind else "") + f" ({settable})\n\n{_property_doc(member)}").strip()
+    if isinstance(owner, property):
+        kind = _property_type(parent if inspect.isclass(parent) else type(parent), name, owner)
+        settable = "settable" if owner.fset is not None else "read-only"
+        return (f".{name}" + (f" -> {kind}" if kind else "") + f" ({settable})\n\n{_property_doc(owner)}").strip()
+    if _kind(owner) == "value":
+        return f"{name} ({type(owner).__name__}): a value to read in a script, sdk.{name}"
     signatures, text = _split(getattr(owner, "__doc__", None))
-    return "\n".join(signatures + ["", text]).strip() if signatures or text else repr(owner)
+    return "\n".join(signatures + ["", text]).strip() if signatures or text else f"{name}(...)"
+
+
+# ── The reference where there is no _mx ──────────────────────────
+
+_VALUES = {"str": str, "int": int, "float": float, "bool": bool}
+
+
+def dump(module: Any) -> dict[str, Any]:
+    """What documents the module, as data by public name; "" is the module's own docstring.
+
+    A function is its docstring, a class its docstring, bases and members, a collection the name of its class and
+    a value the name of its type. A method is its docstring too, a property its type, docstring and `settable`.
+    """
+    def refuse(name: str, what: str) -> None:
+        raise TypeError(f"{name} is neither {what}; the reference has no form for it")
+
+    def described(cls: type, name: str, member: Any) -> Any:
+        if isinstance(member, property):
+            return {"type": _property_type(cls, name, member), "settable": member.fset is not None,
+                    "doc": _property_doc(member)}
+        if not callable(member) or inspect.isclass(member):
+            refuse(f"{cls.__name__}.{name}", "a method nor a property")
+        return _unions(member.__doc__ or "")
+
+    data: dict[str, Any] = {"": module.__doc__ or ""}
+    for name in _public(sorted(dir(module))):
+        value = getattr(module, name)
+        kind = _kind(value, module)
+        if kind == "function":
+            data[name] = _unions(value.__doc__ or "")
+        elif kind == "collection":
+            data[name] = {"collection": type(value).__name__}
+        elif kind == "value":
+            if type(value).__name__ not in _VALUES:
+                refuse(name, "a collection nor a plain value")
+            data[name] = {"value": type(value).__name__}
+        else:
+            bases = [base.__name__ for base in value.__bases__ if base.__module__ == module.__name__]
+            data[name] = {"doc": value.__doc__ or "",
+                          "bases": bases or (["Exception"] if kind == "exception" else []),
+                          "members": {member: described(value, member, vars(value)[member])
+                                      for member in sorted(_members(module, value)) if member in vars(value)}}
+    return data
+
+
+def load(data: dict[str, Any]) -> ModuleType:
+    """A module documented as dump() found it: what reads _mx in this file reads it alike."""
+    module = ModuleType("_mx", data[""])
+
+    def documented(doc: str) -> Any:
+        def stand_in(*_: Any, **__: Any) -> None:
+            """Replaced below."""
+
+        stand_in.__doc__ = doc
+        return stand_in
+
+    def member(entry: Any) -> Any:
+        if isinstance(entry, str):
+            return documented(entry)
+        return property(documented(f"(self) -> {entry['type']}" if entry["type"] else ""),
+                        documented("") if entry["settable"] else None, doc=entry["doc"])
+
+    def made(name: str) -> type:
+        if name not in vars(module):  # a class can be asked for early, as another's base or as a collection's
+            entry = data[name]
+            setattr(module, name, type(name, tuple(made(base) if base in data else Exception for base in entry["bases"]), {
+                "__module__": module.__name__, "__doc__": entry["doc"],
+                **{key: member(value) for key, value in entry["members"].items()}}))
+        return getattr(module, name)
+
+    for name, entry in data.items():
+        if isinstance(entry, str):
+            if name:
+                setattr(module, name, documented(entry))
+        elif "collection" in entry:
+            setattr(module, name, made(entry["collection"])())
+        elif "value" in entry:
+            setattr(module, name, _VALUES[entry["value"]]())
+        else:
+            made(name)
+    return module
+
+
+@lru_cache(maxsize=1)
+def _carried(_written: int) -> ModuleType:
+    return load(json.loads(DATA.read_text(encoding="utf-8")))
+
+
+def carried() -> ModuleType:
+    """The sdk's documentation as the package carries it, read again once it was written anew."""
+    return _carried(DATA.stat().st_mtime_ns)
+
+
+def outdated(module: Any) -> list[str]:
+    """The names that the package's data documents otherwise than the module does."""
+    now = dump(module)
+    kept = json.loads(DATA.read_text(encoding="utf-8")) if DATA.is_file() else {}
+    return sorted(name or "sdk" for name in {**now, **kept} if now.get(name) != kept.get(name))
 
 
 # ── Conventions ──────────────────────────────────────────────────
@@ -418,14 +582,19 @@ def check(module: Any) -> list[str]:
             for line in found[rule]]
 
 
-def write(module: Any, path: str, title: str = "sdk") -> dict[str, Any]:
-    """Write the reference to `path`, unless the module breaks a convention: then nothing is written.
+def write(module: Any, path: str, title: str = "sdk", data: str = "") -> dict[str, Any]:
+    """Write the reference to `path` and, for carried(), what it is made of to `data`.
 
-    Returns {"build", "chars", "problems"}; problems is check()'s list, empty when the file was written.
+    Nothing is written while the module breaks a convention. Returns {"build", "chars", "problems"}; problems is
+    check()'s list, empty when the files were written.
     """
     problems = check(module)
     text = "" if problems else reference(module, title)
     if text:
-        with open(path, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(text)
+        files = {path: text}
+        if data:
+            files[data] = json.dumps(dump(module), ensure_ascii=False, indent=1, sort_keys=True) + "\n"
+        for name, content in files.items():
+            with open(name, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(content)
     return {"build": getattr(module, "BUILD", "?"), "chars": len(text), "problems": problems}

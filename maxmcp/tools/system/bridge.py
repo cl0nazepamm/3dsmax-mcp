@@ -260,7 +260,8 @@ def _busy_from_health(health: dict, probe_queued: bool = False) -> str | None:
             what = f"{holder} '{cmd}' request has been running on Max's main thread for {elapsed} s"
     else:
         owner = None
-        what = ("Max's main thread stopped pumping messages outside the bridge (rendering, loading, a "
+        what = "a render started in 3ds Max itself is running" if main.get("rendering") else (
+            "Max's main thread stopped pumping messages outside the bridge (rendering, loading, a "
                 "script or dialog started from the UI, or a plugin)")
 
     # Only sample CPU when the main thread is not pumping: a pumping request is merely long.

@@ -591,8 +591,33 @@ static std::vector<Node> MergeFile(const fs::path& path, const std::optional<Nam
     return MergeNodes(file, wanted, duplicateAction, materialAction);
 }
 
+// The FBX importer's own default updates the scene's nodes of the same names
+// instead of adding the file's. Ours always adds; the user's setting comes back after.
+struct FbxAdds {
+    std::string was;
+    explicit FbxAdds(const fs::path& file) {
+        if (Extension(file) != L".fbx") return;
+        try {
+            was = RunMaxScript("(FBXImporterGetParam \"Mode\") as string");
+            RunMaxScript("FBXImporterSetParam \"Mode\" #create; \"\"");
+        } catch (const std::exception&) {
+            was.clear();
+        }
+    }
+    ~FbxAdds() {
+        if (was != "merge" && was != "exmerge") return;
+        try {
+            RunMaxScript("FBXImporterSetParam \"Mode\" #" + was + "; \"\"");
+        } catch (const std::exception&) {
+        }
+    }
+    FbxAdds(const FbxAdds&) = delete;
+    FbxAdds& operator=(const FbxAdds&) = delete;
+};
+
 // Import with the importer's defaults (or with `importer`); a failed import removes what it added.
 static std::vector<Node> ImportNodes(const fs::path& file, Class_ID* importer = nullptr) {
+    const FbxAdds adds(file);
     const auto before = Handles();
     const BOOL imported = GetCOREInterface()->ImportFromFile(file.c_str(), TRUE, importer);
     std::vector<Node> added = NewNodes(before);

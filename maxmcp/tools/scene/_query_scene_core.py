@@ -457,6 +457,7 @@ def _filter_list_maxscript(
         "        local entry = \"{\" + \\\n"
         '            "\\"name\\":\\"" + (esc obj.name) + "\\"," + \\\n'
         '            "\\"class\\":\\"" + (esc ((classOf obj) as string)) + "\\"," + \\\n'
+        '            "\\"handle\\":" + (formattedPrint ((getHandleByAnim obj) as integer64) format:"d") + "," + \\\n'
         '            "\\"position\\":" + posStr + "," + \\\n'
         '            "\\"parent\\":" + parentField + "," + \\\n'
         '            "\\"numChildren\\":" + (obj.children.count as string) + "," + \\\n'

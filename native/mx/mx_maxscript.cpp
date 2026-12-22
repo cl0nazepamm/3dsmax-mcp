@@ -125,6 +125,10 @@ static Value* ToMxs(nb::handle value, const std::string& what) {
     // A material, map or other object goes as MAXScript's own wrapper of it.
     if (nb::isinstance<MaterialRef>(value) || nb::isinstance<TexmapRef>(value) || nb::isinstance<ObjectRef>(value))
         return MAXClass::make_wrapper_for(PythonToRef(value, 0, what));
+    if (Animatable* anim = FromPymxs(value)) {
+        if (anim->SuperClassID() == BASENODE_CLASS_ID) return MAXNode::intern(static_cast<INode*>(anim));
+        return MAXClass::make_wrapper_for(PythonToRef(value, 0, what));
+    }
     if (IsSequence(value)) {
         // Four rows are a matrix; three numbers a point.
         if (nb::len(value) == 4 && IsSequence(nb::object(value[0]))) return new Matrix3Value(ToMatrix3(value, what));
@@ -199,13 +203,20 @@ bool MxsSet(Animatable* owner, const std::string& name, nb::handle value, TimeVa
     ReferenceTarget* ref = AsRef(owner);
     if (!ref) return false;
     // Unknown names first, so a refused value is not reported as a missing property.
-    if (!MxsGet(owner, name, t)) return false;
+    const std::optional<nb::object> current = MxsGet(owner, name, t);
+    if (!current) return false;
+    const bool screenColor = nb::isinstance<nb::str>(value) && TypeNameOf(*current) == "Color";
     ScopedMaxScriptEvaluationContext context;
     MxsTime time(t);
     three_value_locals(wrapper, property, input);
     bool ok = true;
     try {
-        vl.input = ToMxs(value, name);
+        if (screenColor) {
+            const auto rgb = SceneColorFloats(value, name);
+            vl.input = new ColorValue(rgb[0], rgb[1], rgb[2]);
+        } else {
+            vl.input = ToMxs(value, name);
+        }
         vl.wrapper = MAXClass::make_wrapper_for(ref);
         vl.property = Name::intern(Utf8ToWide(name).c_str());
         vl.wrapper->_set_property(vl.property, vl.input);

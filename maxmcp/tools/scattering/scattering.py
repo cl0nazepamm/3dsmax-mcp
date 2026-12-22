@@ -40,6 +40,7 @@ def scatter_forest_pack(
 
     Footprint ``widthlist``/``heightlist`` are auto-sized per geometry item from each
     source node's bounding box (Forest Pack skips items with zero footprint).
+    The source meshes stay visible: hide them afterwards.
     """
     if not surfaces:
         raise ValueError("surfaces must contain at least one object name.")

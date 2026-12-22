@@ -107,7 +107,10 @@ def wire_params(
     two_way: bool = False,
     reverse_expression: Optional[str] = None,
 ) -> str:
-    """Connect parameters between objects with a wire expression."""
+    """Connect parameters between objects with a wire expression.
+
+    source_param and target_param are list_wireable_params paths, unchanged, with their [#Parameters] levels.
+    """
     if client.native_available:
         payload = {
             "source_object": source_object,

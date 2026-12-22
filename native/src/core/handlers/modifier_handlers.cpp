@@ -1,4 +1,5 @@
 #include "mcp_bridge/native_handlers.h"
+#include "mcp_bridge/script_hold.h"
 #include "mcp_bridge/handler_helpers.h"
 #include "mcp_bridge/spatial_snapshot.h"
 #include "mcp_bridge/core_bridge.h"
@@ -146,7 +147,7 @@ std::string NativeHandlers::AddModifier(const std::string& params, MCPBridgeGUP*
             }
         }
 
-        ip->RedrawViews(t);
+        ScriptHold::Redraw(t);
         json result = NodeIdentityJson(node);
         if (paramsValue.is_object()) result["params"] = readback;
         if (!warnings.empty()) result["warnings"] = warnings;
@@ -183,7 +184,7 @@ std::string NativeHandlers::RemoveModifier(const std::string& params, MCPBridgeG
         }
 
         dobj->DeleteModifier(idx);
-        GetCOREInterface()->RedrawViews(GetCOREInterface()->GetTime());
+        ScriptHold::Redraw(GetCOREInterface()->GetTime());
         json result = NodeIdentityJson(node);
         result["message"] = "Removed modifier \"" + modName + "\" from " + WideToUtf8(node->GetName());
         result["removedModifier"] = modName;
@@ -256,7 +257,7 @@ std::string NativeHandlers::SetModifierState(const std::string& params, MCPBridg
             throw std::runtime_error(
                 "No state changes specified: pass enabled, enabled_in_views or enabled_in_renders.");
 
-        GetCOREInterface()->RedrawViews(GetCOREInterface()->GetTime());
+        ScriptHold::Redraw(GetCOREInterface()->GetTime());
 
         std::string modDisplayName = WideToUtf8(mod->GetName(false).data());
         json result = NodeIdentityJson(node);
@@ -327,7 +328,7 @@ std::string NativeHandlers::CollapseModifierStack(const std::string& params, MCP
                     std::to_string(toIndex) + " true) as string") != "true")
                 throw std::runtime_error("3ds Max could not collapse " + name + " to modifier index " +
                     std::to_string(toIndex));
-            ip->RedrawViews(t);
+            ScriptHold::Redraw(t);
             json result = NodeIdentityJson(node);
             result["message"] = "Collapsed " + WideToUtf8(node->GetName()) + " to modifier index " + std::to_string(toIndex);
             result["to_index"] = toIndex;
@@ -345,7 +346,7 @@ std::string NativeHandlers::CollapseModifierStack(const std::string& params, MCP
             static_cast<IDerivedObject*>(collapsed)->NumModifiers() > 0)
             throw std::runtime_error("3ds Max could not collapse the stack on " + name);
 
-        ip->RedrawViews(t);
+        ScriptHold::Redraw(t);
 
         // Get resulting class
         ObjectState finalOs = node->EvalWorldState(t);
@@ -409,7 +410,7 @@ std::string NativeHandlers::MakeModifierUnique(const std::string& params, MCPBri
         if (dobj->GetModifier(idx) == mod)
             throw std::runtime_error("3ds Max did not make modifier " + modDisplayName + " unique");
 
-        GetCOREInterface()->RedrawViews(GetCOREInterface()->GetTime());
+        ScriptHold::Redraw(GetCOREInterface()->GetTime());
         json result = NodeIdentityJson(node);
         result["status"] = "made_unique";
         result["message"] = "Made modifier " + modDisplayName + " unique on " + WideToUtf8(node->GetName());
@@ -587,7 +588,7 @@ std::string NativeHandlers::SetModifierProperty(const std::string& params, MCPBr
         }
 
         }
-        ip->RedrawViews(t);
+        ScriptHold::Redraw(t);
 
         if (modCount == 0) {
             json hint = {{"message", "Check object names, modifier target, property name and value literal."}};

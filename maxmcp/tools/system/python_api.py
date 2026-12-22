@@ -1,25 +1,34 @@
 """run_python: one script against the mx API instead of many tool calls.
 
 The script runs inside 3ds Max when it can: mx calls reach the native bridge in-process,
-pymxs is in scope and the whole script is one undo step. Otherwise (an older bridge, or a
+pymxs is in scope and the script is one undo step, a failing line undone alone. Otherwise (an older bridge, or a
 Max whose Python differs from the server's) it runs here, in the MCP server, with imports
 limited to mx and the standard library's math/json/re family, each tool call its own undo step.
+
+A script that only reads manuals (mx.help, mx.find_tools) needs no 3ds Max: it is answered here at once, with the
+text it would get there, however long 3ds Max is busy.
 """
 
 from __future__ import annotations
 
+import ast
 import builtins
 import json
+import pickle
 import sys
 import sysconfig
-from typing import Any
+import threading
+import time
+from contextlib import contextmanager
+from typing import Any, Iterator
+from uuid import uuid4
 
 from ...assets import ASSETS
 from ...server import client, mcp
 from ... import mx
 from ...core.maxscript import safe_string
-from ...core.max_client import MaxBridgeError
-from ...mx import _script
+from ...core.max_client import DialogBlocked, MaxBridgeError, MaxBusyError, RequestOutcomeUnknown
+from ...mx import _runtime, _script
 
 _MODULES = frozenset({
     "math", "cmath", "json", "re", "itertools", "functools", "collections", "statistics", "random",
@@ -39,24 +48,196 @@ _BUILTINS = (
 
 def _import(name: str, globals: Any = None, locals: Any = None, fromlist: Any = (), level: int = 0) -> Any:
     if name in {"mx", "maxmcp.mx"}:
-        return mx
+        return sys.modules["maxmcp.mx"]  # the current one: variables outlive a reload of this module
     if level == 0 and name.split(".")[0] in _MODULES:
         return builtins.__import__(name, globals, locals, fromlist, level)
     raise ImportError(f"{name!r} is not available here; use mx, or one of: {', '.join(sorted(_MODULES))}")
 
 
-def _run_in_server(code: str, timeout_s: float) -> dict[str, Any]:
-    """Imports limited to mx and the standard math/json/re family: a guard rail, not a security boundary."""
-    safe_builtins: dict[str, Any] = {name: getattr(builtins, name) for name in _BUILTINS}
-    safe_builtins["__import__"] = _import
-    namespace: dict[str, Any] = {"__builtins__": safe_builtins, "__name__": "__mx_script__", "mx": mx}
+# An agent's scripts share one set of variables: inside 3ds Max under this server process's key and the agent's name,
+# here in _namespaces.
+_SESSION = uuid4().hex
+_namespaces: dict[str, dict[str, Any]] = {}
+# The scripts under way: [agent, whether another one ran beside it under the same name]. The subagents of a chat
+# share its server process, so nothing but the name tells them apart.
+_under_way: list[list[Any]] = []
+_under_way_lock = threading.Lock()
+
+
+@contextmanager
+def _named(agent: str) -> Iterator[list[Any]]:
+    mine = [agent, False]
+    with _under_way_lock:
+        for other in _under_way:
+            if other[0] == agent:
+                other[1] = mine[1] = True
+        _under_way.append(mine)
+    try:
+        yield mine
+    finally:
+        with _under_way_lock:
+            _under_way[:] = [entry for entry in _under_way if entry is not mine]
+
+
+# ── Scripts that only read manuals ───────────────────────────────
+
+_READERS = frozenset({"help", "find_tools"})
+_ERRORS = frozenset(name for name in _BUILTINS if name[0].isupper())
+# What such a script may use beside mx: names that compute from their arguments and reach nothing else.
+_COMPUTING = _ERRORS | {
+    "abs", "all", "any", "ascii", "bool", "chr", "dict", "divmod", "enumerate", "filter", "float", "format",
+    "frozenset", "int", "isinstance", "len", "list", "map", "max", "min", "ord", "print", "range", "repr", "reversed",
+    "round", "set", "slice", "sorted", "str", "sum", "tuple", "type", "zip",
+}
+_SYNTAX = (
+    ast.Module, ast.Expr, ast.Assign, ast.AugAssign, ast.For, ast.If, ast.Try, ast.ExceptHandler, ast.Pass, ast.Break,
+    ast.Continue, ast.Name, ast.Constant, ast.Attribute, ast.Call, ast.keyword, ast.Starred, ast.Subscript, ast.Slice,
+    ast.JoinedStr, ast.FormattedValue, ast.List, ast.Tuple, ast.Set, ast.Dict, ast.ListComp, ast.SetComp, ast.DictComp,
+    ast.GeneratorExp, ast.comprehension, ast.IfExp, ast.BoolOp, ast.BinOp, ast.UnaryOp, ast.Compare, ast.expr_context,
+    ast.boolop, ast.unaryop, ast.cmpop, ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.BitOr,
+    ast.BitAnd, ast.BitXor,
+)
+# The variables such scripts leave, by agent, until its next script takes them into 3ds Max.
+_unsent: dict[str, dict[str, Any]] = {}
+
+
+class _Elsewhere(BaseException):
+    """This script is for 3ds Max after all. No `except` that the recognizer lets through catches it."""
+
+
+class _Computing(dict):
+    """The builtins of a script that only reads manuals."""
+
+    def __missing__(self, name: str) -> Any:
+        raise _Elsewhere(name)  # not assigned yet here; inside 3ds Max the agent may have a variable of that name
+
+
+class _Manuals:
+    """mx for a script that only reads manuals."""
+
+    def __getattr__(self, name: str) -> Any:
+        value = getattr(mx, name)
+        if name not in _READERS:
+            return value
+
+        def read(*args: Any, **arguments: Any) -> str:
+            try:
+                return value(*args, **arguments)
+            except mx.MaxToolError:  # the manuals' own answer: there is no such page
+                raise
+            except Exception as exc:
+                raise _Elsewhere() from exc
+
+        return read
+
+
+def _only_reads_manuals(code: str, variables: Any) -> bool:
+    """Whether the script does nothing but read manuals and compute with their text. In doubt it does more.
+
+    `variables` are the names that the agent's scripts of this kind left before, which this one may go on with.
+    """
+    try:
+        nodes = list(ast.walk(ast.parse(code)))
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    stored = {node.id for node in nodes if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}
+    stored |= {node.name for node in nodes if isinstance(node, ast.ExceptHandler) and node.name}
+    if any(name in {"mx", "sdk", "rt", "pymxs"} or name.startswith("__") or hasattr(builtins, name) for name in stored):
+        return False
+    known = _COMPUTING | stored | set(variables)
+    reads = False
+    placed = set()  # each `mx` that stands where it may; ast.walk comes to a call before its parts
+
+    def of_mx(node: Any) -> str:
+        return node.attr if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                             and node.value.id == "mx") else ""
+
+    for node in nodes:
+        if not isinstance(node, _SYNTAX):
+            return False
+        if isinstance(node, ast.Call) and of_mx(node.func) in _READERS:
+            reads = True
+            placed.add(node.func.value)
+            for given in node.args if node.func.attr == "help" else ():
+                if of_mx(given) and given.attr in _documented():  # mx.help(mx.box)
+                    placed.add(given.value)
+        elif isinstance(node, ast.ExceptHandler):
+            for caught in node.type.elts if isinstance(node.type, ast.Tuple) else [node.type]:
+                if of_mx(caught) == "MaxToolError":
+                    placed.add(caught.value)
+                elif not (isinstance(caught, ast.Name) and caught.id in _ERRORS):
+                    return False
+        elif isinstance(node, ast.Attribute):
+            if not isinstance(node.ctx, ast.Load) or node.attr.startswith("_") and node.attr != "__name__":
+                return False
+        elif isinstance(node, ast.comprehension) and node.is_async:
+            return False
+        elif isinstance(node, ast.Name):
+            if node.id == "mx" and node in placed:
+                continue
+            if node.id not in known:
+                return False
+            reads = reads or node.id in variables
+    return reads
+
+
+def _documented() -> set[str]:
+    """What mx.<name> gives in a script inside 3ds Max too."""
+    return {*dir(mx), *dir(mx.tools)} - _runtime._ROUTING
+
+
+def _read_manuals(code: str, timeout_s: float, agent: str) -> dict[str, Any] | None:
+    """The reply to a script that only reads manuals, or None for 3ds Max to run it, as if it had not been tried.
+
+    Its variables are kept for the agent's next script. One that cannot be copied sends the script to 3ds Max.
+    """
+    left = _unsent.get(agent, {})
+    if not _only_reads_manuals(code, left):
+        return None
+    namespace: dict[str, Any] = {"__builtins__": _Computing({name: getattr(builtins, name) for name in _COMPUTING}),
+                                 "__name__": "__mx_script__", "mx": _Manuals(), "print": None}
+    given = set(namespace)
+    namespace.update(pickle.loads(pickle.dumps(left)))
     reply = _script.execute(code, namespace, timeout_s)
+    if reply.get("status") == "error":
+        if reply.get("code") != "NOT_FOUND":
+            return None
+        details = reply["details"]
+        details["kept"] = False
+        details["state"] = _script.outcome(*details.pop("statement"), False)
+    try:
+        variables = {name: value for name, value in namespace.items() if name not in given}
+        copied = pickle.loads(pickle.dumps(variables))
+    except Exception:  # noqa: BLE001 - whatever pickle makes of an iterator, a type of the script's own, ...
+        return None
+    if copied != variables:
+        return None
+    _unsent.setdefault(agent, {}).update(copied)
     reply["ran_in"] = "server"
     return reply
 
 
-def _bootstrap(code: str, timeout_s: float) -> str:
-    """Python source that 3ds Max runs: maxmcp.inmax on its path, then the script.
+# ── Scripts that work on the scene ───────────────────────────────
+
+
+def _run_in_server(code: str, timeout_s: float, agent: str = "", variables: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Imports limited to mx and the standard math/json/re family: a guard rail, not a security boundary."""
+    namespace = _namespaces.setdefault(agent, {})
+    if not namespace:
+        safe_builtins: dict[str, Any] = {name: getattr(builtins, name) for name in _BUILTINS}
+        safe_builtins["__import__"] = _import
+        namespace["__builtins__"] = safe_builtins
+    namespace.update(variables or {}, __name__="__mx_script__", mx=mx)
+    reply = _script.execute(code, namespace, timeout_s)
+    if reply.get("status") == "error" and "details" in reply:
+        reply["details"].pop("statement", None)
+        reply["details"]["state"] = "Tool calls that finished stay in the scene, each as its own undo step."
+    reply["ran_in"] = "server"
+    return reply
+
+
+def _bootstrap(code: str, timeout_s: float, agent: str = "", variables: dict[str, Any] | None = None) -> str:
+    """Python source that 3ds Max runs: maxmcp.inmax on its path, `variables` among the agent's, then the script.
 
     Max keeps imported modules for the session, so maxmcp is imported anew when its
     source changed since the last script (a development checkout, or an upgrade).
@@ -70,6 +251,9 @@ def _bootstrap(code: str, timeout_s: float) -> str:
     root = str(ASSETS.parent.parent)
     site = sysconfig.get_paths()["purelib"]
     max_sites = str(ASSETS.parent / "inmax" / "site")
+    key = f"{_SESSION}/{agent}" if agent else _SESSION  # as the runner names the agent's variables
+    take = (f"import pickle\n_runner._space({key!r}).update(pickle.loads({pickle.dumps(variables, 4)!r}))\n"
+            if variables else "")
     return (
         "import os, sys\n"
         f"_same = sys.version_info[:2] == {tuple(sys.version_info[:2])!r}\n"
@@ -87,11 +271,12 @@ def _bootstrap(code: str, timeout_s: float) -> str:
         "        del sys.modules[_name]\n"
         "    sys._maxmcp_stamp = _stamp\n"
         "import maxmcp.inmax.runner as _runner\n"
-        f"_runner.launch({code!r}, {float(timeout_s)!r}, _site)\n"
+        f"{take}"
+        f"_runner.launch({code!r}, {float(timeout_s)!r}, _site, {_SESSION!r}, {agent!r})\n"
     )
 
 
-def _launcher(code: str, timeout_s: float) -> str:
+def _launcher(code: str, timeout_s: float, agent: str = "", variables: dict[str, Any] | None = None) -> str:
     """MAXScript that runs the script through maxmcp.inmax inside Max and returns its JSON reply.
 
     No hold may be open around the script: the runner opens the script's own undo step
@@ -99,7 +284,7 @@ def _launcher(code: str, timeout_s: float) -> str:
     python.Execute either, which runs its code inside a hold of its own; builtins.exec
     called through python.import opens none.
     """
-    bootstrap = safe_string(f"exec({ascii(_bootstrap(code, timeout_s))}, {{}})")
+    bootstrap = safe_string(f"exec({ascii(_bootstrap(code, timeout_s, agent, variables))}, {{}})")
     return f'''(
     if theHold.Holding() then
         "{{\\"status\\":\\"error\\",\\"code\\":\\"USER_BUSY\\",\\"error\\":\\"3ds Max has an open undo operation; finish it, then run the script again.\\"}}"
@@ -123,12 +308,23 @@ def _launcher(code: str, timeout_s: float) -> str:
 )'''
 
 
-def _run_in_max(code: str, timeout_s: float) -> tuple[dict[str, Any] | None, str]:
+WAITED_S = 5.0  # a wait for 3ds Max worth telling, so nobody takes it for the script's own time
+
+
+def _run_in_max(code: str, timeout_s: float, agent: str = "",
+                variables: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, str]:
     """(reply, "") when the script ran inside Max, else (None, why it could not)."""
+    sent = time.time()
+    client.doing(f"the script of {agent!r}" if agent else "a script")
     try:
-        response = client.send_command(_launcher(code, timeout_s), cmd_type="maxscript", timeout=timeout_s + 30)
+        response = client.send_command(_launcher(code, timeout_s, agent, variables), cmd_type="maxscript",
+                                       timeout=timeout_s + 30)
+    except MaxBusyError as exc:
+        return {"status": "error", "code": exc.code, "error": str(exc), "retryable": True}, ""
     except MaxBridgeError as exc:
         return None, f"3ds Max refused to run Python ({exc})"
+    finally:
+        client.doing("")
     text = response.get("result")
     try:
         reply = json.loads(text) if isinstance(text, str) else None
@@ -138,115 +334,123 @@ def _run_in_max(code: str, timeout_s: float) -> tuple[dict[str, Any] | None, str
         return None, f"unexpected reply from 3ds Max: {str(text)[:200]}"
     if "unavailable" in reply:
         return None, str(reply["unavailable"])
+    waited = reply.pop("began", sent) - sent
+    if waited >= WAITED_S:
+        reply["waited"] = f"{waited:.0f} s for its turn, behind other calls or a render"
     return reply, ""
 
 
 @mcp.tool()
-def run_python(code: str, timeout_s: float = 300, where: str = "auto") -> dict:
-    """Run a Python script against 3ds Max through the `mx` API: one script instead of many tool calls.
+def run_python(code: str, timeout_s: float = 300, where: str = "auto", agent: str = "") -> dict:
+    """Run a Python script in 3ds Max. Write it as you would for Blender: build, measure, loop and check in one go.
 
-    Prefer it for multi-step work (build, measure, loop, verify). `mx` is pre-imported; every
-    call goes through the same validated, guarded tools as the MCP tools and raises
-    mx.MaxToolError (.code, .message, .hint) on failure. Units are scene units; positions are
-    (x, y, z).
+    In scope: `mx` (makers, edits, checks and every tool), `sdk` (the scene as Python objects, straight from the 3ds
+    Max SDK), `rt` (pymxs.runtime) and pymxs. Units are scene units, z is up, degrees everywhere, front looks along +y.
 
-    Where it runs (`ran_in` in the reply): inside 3ds Max whenever it can. There `sdk`,
-    `rt` (pymxs.runtime) and pymxs are in scope too, and everything the script changes (tool calls, sdk and rt
-    edits) is ONE undo step, rolled back entirely if the script raises. An undo inside the
-    script (mx.tools.undo_last(), sdk.undo()) first commits what it changed so far as its own
-    step. Otherwise in the MCP server: imports limited to mx and the standard math/json/re
-    family, each tool call its own undo step. where="max" or "server" forces one.
+        seat = mx.box("Seat", size=(45, 45, 4), pos=(0, 0, 43), color="#8a5a33")
+        leg = mx.cylinder("Leg", radius=2, height=43, pos=(-19, -19, 0), material=seat.material)
+        legs = mx.array(leg, (2, 2), (38, 38, 0))
+        back = mx.box("Back", size=(45, 3, 45), pos=(0, 21, 47), rot=(-8, 0, 0), parent=seat)
+        print(mx.contacts([seat, *legs]).summary)
+        mx.capture()
 
-    Which API to use (inside Max):
-      - `mx.tools.<name>(...)` (canonical for every tool; `mx.*` below are thin shorthands) for guarded
-        workflows: curve_model, loft_mesh, mesh_edit, boolean_operation, geometry_qa, contact_check,
-        render_setup, capture_viewport, capture_multi_view and the tyflow group (mx.help("tyflow")).
-      - `sdk` for fast scene loops, transforms, layers, materials, modifiers and inspection (`sdk.nodes.new`,
-        `node.pos`/`node.rot`, `sdk.materials.new`, `node.add_modifier`).
-      - `rt` (pymxs) only for Max surfaces neither `mx` nor `sdk` wraps. Prefer `sdk` over `rt` for
-        creating/placing objects (in `rt`, setting `.rotation` after `.pos` orbits around the origin).
+    Variables, imports and functions stay for the next script. When a line fails, that line alone is undone and the
+    lines before it stay done; the reply says which line to go on from, so send only the rest. A script is one undo
+    step. mx.rollback() at the end drops everything it did, for trying something out. An import, a merge or an undo
+    inside the script closes the step before it.
 
-    sdk (inside Max; also mx.sdk): the scene object model bound straight from the 3ds Max SDK,
-      calls in microseconds. What the scene has many of is a collection, the same way on every one:
-      sdk.nodes["Ball"], sdk.nodes.get("Ball"), "Ball" in sdk.nodes, len(sdk.nodes), for n in sdk.nodes,
-      sdk.nodes("Wall*", cls="Box") to list, sdk.nodes.new("Sphere", "Ball", pos=(0, 0, 10), radius=10),
-      sdk.nodes.remove(node). Also sdk.selection (.set(nodes), .add, .remove, .clear), sdk.materials,
-      sdk.texmaps, sdk.layers (.current), sdk.groups, sdk.selection_sets, sdk.effects, sdk.classes,
-      sdk.plugins, sdk.macros, sdk.interfaces. node.pos / .rot (degrees) / .scale / .transform settable,
-      node.look_at(point), node.params.radius = 12, node.add_modifier("Bend", angle=30), node.modifiers,
-      node.material = sdk.materials.new("PhysicalMaterial", "Red", base_color=(1, 0, 0)),
-      with sdk.at(10): ..., with sdk.animate(): ..., node.bbox, sdk.contacts(nodes). mx.help("sdk") is its
-      index, mx.help("sdk.nodes") one collection, mx.help("sdk.Node") one class. In pymxs a node is
-      rt.getAnimByHandle(node.handle). A pymxs node's own .handle is a different number (MAXScript's
-      per-scene node handle) that no tool takes.
+    Make (each returns its node). All take pos (the bottom center, or pos_mode="center"/"pivot"), rot, scale, parent,
+    layer, material, color, and any parameter of the class by name:
+      mx.box(name, size=(x, y, z)), sphere(radius), cylinder(radius, height), cone(radius1, radius2, height),
+      tube(radius1, radius2, height), torus(radius1, radius2), plane(size), text(name, "OPEN", size, extrude), dummy(pos),
+      mx.create("ChamferBox", "Seat", size=(40, 40, 6), fillet=1) for any other class
+      mx.extrude([(x, y), ...], height), mx.lathe([(radius, z), ...]), mx.sweep(path_points, radius=2) or profile=[...],
+      mx.spline(name, points, closed), mx.loft(sections)
+      mx.mesh(name, polygons, uvs=100, smooth=30), each polygon a list of points, or mx.mesh(name, vertices, faces) with
+      faces counted from 0: whatever you can compute, in one call. uvs=100 maps it at real size, 100 units a repeat.
+    Arrange: mx.array(node, 5, (100, 0, 0)), (nx, ny) for a grid, around=center for a ring; mx.mirror(node, "x");
+      mx.scatter(rock, ground, 50, scale=(0.5, 1.5)); mx.drop(vase, table) onto its surface;
+      mx.align(lamp, table, z="bottom_to_top"); mx.group(nodes, name); mx.clone, parent, select, delete (nodes or lists)
+    Edit: mx.boolean(wall, window), or "union" / "intersect"; mx.add_modifier(node, "Bend", angle=30);
+      mx.mesh_edit(node, operations) for polygons; mx.uv_map(node, "box", size=50)
+    Look: mx.material(nodes, base_color="#cc2222", roughness=0.4, metalness=1) is a PhysicalMaterial; name another
+      class, or a material the scene has, second. steel = mx.material(name="Steel", metalness=1) is on no object yet.
+      mx.light(name, "rectangle", pos=, target=, intensity=, unit="lm"), and mx.light(name, intensity=) to change it;
+      mx.sun(elevation, azimuth), mx.camera(name, pos=, target=, fov=), the same on every renderer;
+      mx.render_setup() for the renderer, environment and exposure, and glowing objects (kind "emitter").
+    Animate: mx.keyframes(ball, "pos", {0: (0, 0, 0), 30: (0, 0, 50)}); also "rot.z", "scale" or a parameter
+    Files: mx.import_file(path), mx.smart_import(path) with materials from its textures, mx.export("chair.glb", nodes)
+    Find: mx.find("Wall*", class_name=, layer=), mx.get(name), mx.selection(), mx.scene()
+    Check: mx.bbox(nodes), mx.measure(a, b) for the gap, mx.raycast(origin, direction), mx.contacts(nodes) for parts
+      through or off each other, mx.qa(node) for open and flipped faces
+    See: mx.capture() shows front, right, back and top; mx.capture(node, views=["three_quarter"], shading="clay",
+      edges=True) one or several nodes. Captures come back with the reply and never move the user's view.
+      mx.show(path) shows a file; mx.show(shot, "photo.jpg") puts a capture or render beside its reference, and
+      crop=(left, top, right, bottom) in 0-1 enlarges the same part of both. Look once after each stage of visible
+      work. mx.render(camera) only when the user asks for a render: small while tuning, full size once at the end.
 
-    Parameters, one model for every class and plugin (objects, modifiers, materials, maps, controllers):
-      reflect, then set by name; never guess a parameter or its units. mx.params(class_name="Bend",
-      kind="modifier") lists a class's parameters before it exists, as {"params": [{"name", "type",
-      "default", "range", "choices", "label"}, ...]}. mx.params(node, "modifiers[Bend]") (or "object", "material", "material.base_color_map",
-      "modifiers[1].gizmo", "transform") lists an instance's with values; mx.params(node, path,
-      {"BendAngle": 30, "BendAxis": "x"}) sets and reads back. The same {name: value} dict is the params
-      of mx.create, mx.add_modifier and mx.material. Values: degrees, percentages 0-100, colors 0-1 or
-      "#rrggbb", choice names, gizmos {"position", "rotation", "scale"}, map slots {"class": "Noise",
-      "params": {...}} built in place or {"params": {...}} to edit the one there. Inside Max, on sdk
-      objects: node.params.info() is that list of dicts; node.params.describe() and
-      sdk.classes["Bend", "modifier"].describe() are one printable line per parameter.
+    A node: .name .pos .rot .scale .size .parent .children .layer .material .color .hidden .bbox (.min .max .center .size)
+      .modifiers .params .move(x, y, z) .rotate(x, y, z) .delete(), and its object's own parameters: node.radius = 12.
+      Assign whole values: node.pos = (0, 0, 5) or node.pos += (0, 0, 5). node.position, .location, .rotation and
+      .dimensions work too.
+    sdk, collections that work alike: sdk.nodes["Ball"], "Ball" in sdk.nodes, for n in sdk.nodes, sdk.nodes("Wall*",
+      cls="Box"), sdk.nodes.new("Sphere", "Ball", pos=, radius=10); also .materials .texmaps .layers .selection .groups
+      .classes. with sdk.at(10): reads or keys at a frame, with sdk.animate(): keys what is set. mx.help("sdk").
+    Parameters of any class or plugin, by name: mx.params(class_name="Bend", kind="modifier") lists them with ranges,
+      choices and defaults; mx.params(node, "modifiers[Bend]") reads one's, and a dict third sets it. Colors are
+      "#rrggbb" as on screen or 0-1 linear, choices their names, a map slot {"class": "Bitmaptexture",
+      "params": {"filename": path}}.
 
-    Objects (return a node: the sdk node inside Max, mx.Node outside): mx.box(name, width, length, height, pos=(x,y,z), pos_mode="ground"|"center"),
-      mx.sphere(name, radius, pos, pos_mode), mx.cylinder(name, radius, height, pos, pos_mode),
-      mx.plane(name, width, length, pos, pos_mode), mx.create(type, name, params, pos, ...), mx.get(name, default),
-      mx.find(pattern="Wall*", class_name=..., layer=...) -> [Node], mx.selection(), mx.scene() -> overview,
-      mx.clone(target, mode, offset, count) -> [Node], mx.parent(child, parent), mx.select(*targets),
-      mx.delete(*targets). pos_mode "ground" puts the base on pos, "center" the bbox center.
-      A node has the same core wherever the script runs: .handle, .name (settable), .exists, .class_name,
-      .pos (world, settable: node.pos = node.pos + (0, 0, 10)), .bbox (.min .max .center .size), .hidden
-      (settable), .delete(). Inside Max it is the sdk node, with everything sdk.Node has; outside Max
-      rotation and scale are mx.tools.transform_object(handle=node.handle, rotate=..., scale=...).
-    Modeling: mx.boolean(target, operation="subtract"|"union"|"intersect", operands=[nodes], cutters=[specs]),
-      mx.add_modifier(target, modifier, params={"segs": 48}), mx.set_modifier(target, property_name,
-      property_value, modifier_index=1), mx.remove_modifier(target, modifier), mx.mesh(name, vertices, faces),
-      mx.inspect_mesh(target), mx.mesh_edit(target, operations, expected_mesh), mx.spline(name, points,
-      closed=False), mx.curve(definition, name, action="create"|"preview"), mx.loft(sections, name),
-      mx.qa(target) -> {"counts": {...}, ...}, mx.contacts(names, against).
-    Shading: mx.material(targets, material_class="PhysicalMaterial", material_name, params={...}),
-      mx.share_material(targets, source), mx.set_material(target, property, value).
-    Light and render, the same call on every renderer (Octane, Arnold, FStorm, V-Ray, Corona, Scanline, ART):
-      mx.render_setup() tells what the current renderer offers and what the scene has.
-      mx.render_setup(renderer="octane", quality="draft", sun={"elevation": 40, "azimuth": 220},
-      lights=[{"name": "Lamp", "kind": "sphere", "radius": 4, "position": (0, 0, 150), "intensity": 800,
-      "unit": "lm", "kelvin": 2700}], environment={"path": "sky.exr"}, camera={"name": "Cam",
-      "position": (300, -400, 150), "aim_at": (0, 0, 100), "fov": 55}) creates or updates each thing
-      by name in one step. Pass render={"camera": "Cam", "size": (1280, 720)} (auto-shown) to render
-      through a scene camera with its EV100/framing, for final stills, or on FStorm/ART. For interactive
-      perspective look-dev (not camera EV), open the agent view first with the matching renderer active:
-      mx.open_viewport(), mx.viewport_render("octane_vfb"|"arnold"|"vray_vfb"|"corona_vfb"),
-      mx.show(mx.viewport_capture()) (Octane sets converged=True when done), mx.show(mx.viewport_stop_capture()).
-      Light kinds: rectangle, disk, sphere, cylinder, point, emitter. Never build renderer-specific light,
-      sun or camera classes by hand; mx.help("render_setup") is the manual.
-    View: mx.capture(views=["front", "three_quarter"], shading="clay", edges=True) returns the image file,
-      mx.capture_vfb("vray_vfb"|"corona_vfb"|"fstorm_vfb"|"octane_vfb"), mx.open_viewport(),
-      mx.frame(*targets), mx.orbit(yaw, pitch), mx.look(eye, target),
-      mx.viewport_render(mode), mx.viewport_capture(), mx.viewport_stop_capture().
-      Captures are not auto-shown: pass any capture result or path to mx.show(...) to view it with the reply.
-    Any tool: mx.tools.<tool_name>(**arguments) returns that tool's result. mx.help() lists every tool by
-      group, mx.find_tools("boolean subtract") returns the manuals of the best matches and mx.help("tool_name")
-      one tool's manual. Raw MAXScript: mx.maxscript(code). Property values may be numbers, bools or (x, y, z).
+    Every tool is a function too: mx.<tool>(**arguments), or mx.tools.<tool>. mx.find_tools("scatter on a surface")
+    searches helpers, tools and sdk; mx.help(name) prints one manual, mx.help() lists all. mx.maxscript(code) runs
+    MAXScript. A failed call raises mx.MaxToolError (.code, .message, .hint).
 
-    print() output and a variable named `result` are returned, with the list of tool calls made
-    and, in `warnings`, what 3ds Max said beside a call's result (an open dialog, a call that
-    went to another Max, a script that ran with its prompts shown).
-    Do not render unless the user asks.
+    Several agents on one scene: each passes agent="chairs", its own name, and has its own variables and undo steps.
+    Scripts take turns, and 3ds Max answers its user between them, so send short ones. `others` in a reply says what
+    you and another agent did to each other's objects; mx.agents() gives each one's objects, to put the parts together.
+    All share one AGENT VIEWPORT with one live preview, and a render holds 3ds Max for everyone: leave both to one agent.
+
+    Returned: print() output, `result`, the calls made in one line, warnings, images, and `check`: parts you made or
+    moved that touch nothing, go into each other or flicker, each said once. Fix those that are not meant. An edit
+    that failed raises or warns, so what a reply reports needs no reading back. `ran_in` is "server" for a script that
+    only reads manuals, which never waits for 3ds Max, and when 3ds Max could not run the script itself: then only mx
+    is in scope, helpers that need sdk are missing, imports are limited to math, json, re and the like, and each call
+    is its own undo step. where="max" or "server" forces one.
     """
     if where not in {"auto", "max", "server"}:
         return {"status": "error", "error": "where must be 'auto', 'max' or 'server'"}
-    reason = ""
-    if where != "server":
-        reply, reason = _run_in_max(code, timeout_s)
-        if reply is not None:
-            return reply
-        if where == "max":
-            return {"status": "error", "error": f"Cannot run inside 3ds Max: {reason}"}
-    reply = _run_in_server(code, timeout_s)
-    if reason:
-        reply["note"] = f"Ran in the MCP server, not inside 3ds Max: {reason}"
+    agent = " ".join(agent.split())[:40]
+    with _named(agent) as mine:
+        reply = _run(code, timeout_s, where, agent)
+    if mine[1]:
+        reply.setdefault("warnings", []).append(
+            (f"Another script ran at the same time under the name {agent!r}." if agent else
+             "Another script ran at the same time without a name.")
+            + " Agents that work side by side each pass a name of their own as `agent`, or they share their variables.")
+    return reply
+
+
+def _run(code: str, timeout_s: float, where: str, agent: str) -> dict[str, Any]:
+    if where == "server":
+        return _run_in_server(code, timeout_s, agent)
+    reply = _read_manuals(code, timeout_s, agent) if where == "auto" else None
+    if reply is not None:
+        return reply
+    variables = _unsent.pop(agent, {})
+    taken = False
+    try:
+        reply, reason = _run_in_max(code, timeout_s, agent, variables)
+        taken = reply is not None and "ran_in" in reply
+    except (DialogBlocked, RequestOutcomeUnknown):  # the script is under way in 3ds Max, or was
+        taken = True
+        raise
+    finally:
+        if variables and not taken:
+            _unsent[agent] = {**variables, **_unsent.get(agent, {})}
+    if reply is not None:
+        return reply
+    if where == "max":
+        return {"status": "error", "error": f"Cannot run inside 3ds Max: {reason}"}
+    reply = _run_in_server(code, timeout_s, agent, _unsent.pop(agent, None))
+    reply["note"] = f"Ran in the MCP server, not inside 3ds Max: {reason}"
     return reply

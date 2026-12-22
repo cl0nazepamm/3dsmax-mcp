@@ -9,6 +9,7 @@
 // rolls it back on failure and hashes the cage into the token that refuses IDs
 // read from a mesh that has changed since.
 #include "mx_common.h"
+#include "mcp_bridge/shared_block.h"
 
 // What the mesh members take, named for their signatures. Each text is read
 // off the code that parses the value.
@@ -23,6 +24,8 @@ MX_ARG_TYPE(MeshPointsArg, "collections.abc.Sequence[_mx.Point3]")
 // The polygons of create_mesh (MeshFaces): a list or tuple of faces, each the
 // 1-based vertex IDs of its corners.
 MX_ARG_TYPE(MeshPolygonsArg, "collections.abc.Sequence[collections.abc.Sequence[int]]")
+// The texture coordinates of create_mesh (MeshUVs): (u, v) pairs, or the size of a box projection.
+MX_ARG_TYPE(MeshUVsArg, "collections.abc.Sequence[collections.abc.Sequence[float]] | float")
 
 #include <iepoly.h>
 #include <iInstanceMgr.h>
@@ -31,6 +34,7 @@ MX_ARG_TYPE(MeshPolygonsArg, "collections.abc.Sequence[collections.abc.Sequence[
 #include <units.h>
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
@@ -495,6 +499,8 @@ struct MeshReply {
     std::string token;
 };
 
+static MeshReply RunMesh(const json& args);
+
 // One mesh_script call: the script returns "<node handle>\n<output>" and the
 // reply carries that node's cage token. With an undo label the call is one
 // undo step, rolled back if the script fails; with expected the bridge first
@@ -508,6 +514,10 @@ static MeshReply RunMeshScript(const std::string& script, const std::string& und
         args["resolve"] = "\"" + std::to_string(handle) + "\"";
     }
     if (!finish.empty()) args["finish"] = finish;
+    return RunMesh(args);
+}
+
+static MeshReply RunMesh(const json& args) {
     json reply;
     {
         NoAnimate noAnimate;
@@ -871,7 +881,7 @@ static std::vector<Point3> MeshVerts(nb::handle verts) {
         out.push_back(ToPoint3(item, what));
         if (!Finite(out.back())) throw BadParam(what + " must be finite");
     }
-    if (out.size() < 3 || out.size() > 50000) throw BadParam("create_mesh takes 3 to 50000 vertices");
+    if (out.size() < 3 || out.size() > 2000000) throw BadParam("create_mesh takes 3 to 2000000 vertices");
     return out;
 }
 
@@ -897,45 +907,70 @@ static std::vector<std::vector<int>> MeshFaces(nb::handle faces, size_t vertCoun
         corners += ids.size();
         out.push_back(std::move(ids));
     }
-    if (out.empty() || out.size() > 50000) throw BadParam("create_mesh takes 1 to 50000 faces");
-    if (corners > 500000) throw BadParam("create_mesh takes at most 500000 face corners in all");
+    if (out.empty() || out.size() > 1000000) throw BadParam("create_mesh takes 1 to 1000000 faces");
+    if (corners > 4000000) throw BadParam("create_mesh takes at most 4000000 face corners in all");
     return out;
 }
 
-static Node CreateMesh(const std::string& name, MeshPointsArg verts, MeshPolygonsArg faces) {
+// Flat u, v, ...: one pair per vertex or one per face corner.
+static std::vector<double> MeshUVs(nb::handle uvs, size_t vertCount, size_t corners) {
+    if (!IsSequence(uvs)) throw BadParam("uvs is a list of (u, v), or the size in scene units one repeat of a texture covers");
+    std::vector<double> flat;
+    size_t given = 0;
+    for (nb::handle item : uvs) {
+        const std::vector<float> uv = Floats(item, 2, 3, "uvs[" + std::to_string(given++) + "]");
+        flat.insert(flat.end(), {uv[0], uv[1]});
+    }
+    if (given != vertCount && given != corners)
+        throw BadParam("uvs has " + std::to_string(given) + " entries; it takes one per vertex (" + std::to_string(vertCount) +
+                       ") or one per face corner (" + std::to_string(corners) + ")");
+    return flat;
+}
+
+static Node CreateMesh(const std::string& name, MeshPointsArg verts, MeshPolygonsArg faces, std::optional<MeshUVsArg> uvs,
+                       double smooth, std::optional<std::vector<int>> materialIds, std::optional<double> weld) {
     RequireMain();
     if (name.find_first_not_of(" \t") == std::string::npos) throw BadParam("create_mesh needs a name");
-    if (!HandlerHelpers::CollectNodesByName(name).empty())
-        throw BadParam("a node named '" + name + "' already exists; choose another name");
     const std::vector<Point3> points = MeshVerts(verts.value);
-    const std::vector<std::vector<int>> polygons = MeshFaces(faces.value, points.size());
-    Box3 box;
-    for (const Point3& p : points) box += p;
-    const Point3 center = box.Center();
-    std::string pointList, faceList;
-    for (const Point3& p : points) pointList += (pointList.empty() ? "" : ",") + MxsPoint(p - center);
+    const std::vector<std::vector<int>> polygons = MeshFaces(faces.value, (int)points.size());
+    std::vector<double> flat, coords;
+    std::vector<int> degrees, corners;
+    flat.reserve(points.size() * 3);
+    degrees.reserve(polygons.size());
+    for (const Point3& p : points) flat.insert(flat.end(), {p.x, p.y, p.z});
     for (const auto& polygon : polygons) {
-        std::string ids;
-        for (int id : polygon) ids += (ids.empty() ? "" : ",") + std::to_string(id);
-        faceList += (faceList.empty() ? "#(" : ",#(") + ids + ")";
+        degrees.push_back(int(polygon.size()));
+        corners.insert(corners.end(), polygon.begin(), polygon.end());
     }
-    const MeshReply reply = RunMeshScript(
-        "(\n"
-        "local obj = Editable_Mesh name:" + MxsString(name) + " pos:" + MxsPoint(center) + "\n"
-        "convertToPoly obj\n"
-        "local mesh = obj.baseobject\n"
-        "for p in #(" + pointList + ") do polyop.createVert mesh p\n"
-        "local faces = #(" + faceList + ")\n"
-        "for i = 1 to faces.count do (\n"
-        "local id = polyop.createPolygon mesh faces[i]\n"
-        "if id == undefined or id == 0 do throw (\"faces[\" + (i - 1) as string + "
-        "\"] could not be created; check its winding against its neighbours\")\n"
-        ")\n"
-        "update obj\n"
-        "(formattedPrint ((getHandleByAnim obj) as integer64) format:\"d\") + \"\\n\"\n"
-        ")",
-        "MCP create mesh");
-    return Node{AnimHandle(reply.handle)};
+    json build = {{"name", name}, {"base", 1}, {"smooth", smooth}};
+    if (weld) build["weld"] = *weld;
+    if (uvs && IsNumber(uvs->value)) {
+        const double size = nb::cast<double>(uvs->value);
+        if (!(size > 0)) throw BadParam("uvs is a size above 0, or a list of (u, v)");
+        build["uv_size"] = size;
+    } else if (uvs) {
+        coords = MeshUVs(uvs->value, points.size(), corners.size());
+    }
+    const std::vector<int> none;
+    const std::vector<int>& materials = materialIds ? *materialIds : none;
+    size_t bytes = 0;
+    const auto place = [&](const char* key, size_t count, size_t size) {
+        if (count) build["arrays"][key] = json::array({bytes, count});
+        const size_t at = bytes;
+        bytes += count * size;
+        return at;
+    };
+    const size_t atPoints = place("points", flat.size(), 8), atUVs = place("uvs", coords.size(), 8),
+                 atDegrees = place("degrees", degrees.size(), 4), atCorners = place("corners", corners.size(), 4),
+                 atMaterials = place("material_ids", materials.size(), 4);
+    SharedBlock block(bytes);
+    block.Write(atPoints, flat.data(), flat.size());
+    block.Write(atUVs, coords.data(), coords.size());
+    block.Write(atDegrees, degrees.data(), degrees.size());
+    block.Write(atCorners, corners.data(), corners.size());
+    block.Write(atMaterials, materials.data(), materials.size());
+    build["memory"] = block.Name();
+    return Node{AnimHandle(RunMesh({{"build", std::move(build)}, {"undo", "MCP create mesh"}}).handle)};
 }
 
 // ── capture and pick ─────────────────────────────────────────────
@@ -1561,18 +1596,31 @@ public:
         return Crossings(p, kDirs[0], eps) % 2 == 1 && Crossings(p, kDirs[1], eps) % 2 == 1;
     }
 
-    // Distance from a to the first surface hit on the segment a-b.
-    std::optional<float> FirstHit(const Point3& a, const Point3& b) const {
+    // Distances from a to the surface hits on the segment a-b, nearest first.
+    std::vector<float> Hits(const Point3& a, const Point3& b) const {
+        std::vector<float> hits;
         const float length = Length(b - a);
-        if (length == 0) return std::nullopt;
+        if (length == 0) return hits;
         const Point3 dir = (b - a) / length;
-        float best = kInf;
         Along(a, dir, length, [&](int f) {
             float t;
-            if (RayTriangle(a, dir, Corner(f, 0), Corner(f, 1), Corner(f, 2), t) && t >= 0 && t <= length) best = std::min(best, t);
+            if (RayTriangle(a, dir, Corner(f, 0), Corner(f, 1), Corner(f, 2), t) && t >= 0 && t <= length) hits.push_back(t);
         });
-        if (best == kInf) return std::nullopt;
-        return best;
+        std::sort(hits.begin(), hits.end());
+        return hits;
+    }
+
+    // Whether the surface has a face through p in the plane of `normal`, facing the same way.
+    bool SharesPlane(const Point3& p, const Point3& normal, float tol) const {
+        bool shares = false;
+        const Point3 from = p - normal * tol;
+        Along(from, normal, 2 * tol, [&](int f) {
+            float t;
+            if (shares || !RayTriangle(from, normal, Corner(f, 0), Corner(f, 1), Corner(f, 2), t) || t < 0 || t > 2 * tol) return;
+            const Point3 n = CrossProd(Corner(f, 1) - Corner(f, 0), Corner(f, 2) - Corner(f, 0));
+            shares = Length(n) > 0 && DotProd(Unit(n), normal) > 0.9999f;
+        });
+        return shares;
     }
 
 private:
@@ -1668,6 +1716,7 @@ struct Body {
     TriMesh mesh;
     Aabb box;
     bool closed;
+    bool inNodes;
     bool inAgainst;
     bool measured = false;
     std::unique_ptr<TriTree> tree;
@@ -1691,7 +1740,28 @@ struct Side {
     int inside = 0;
     int crossings = 0;  // edges clear of the surface at both ends that pass through it
     std::optional<Point3> crossAt;
+    int coplanar = 0;  // faces lying in a face of the other that looks the same way: the two flicker
 };
+
+// Where the segment p1-p2, clear of b at both ends, goes through b: the
+// distance from p1 to where it enters. Through a closed mesh that takes a
+// point between two hits that is inside and deeper than the tolerance: an edge
+// lying in a face, or running along an edge of two parts set against each
+// other, meets the surface and never leaves it. An open mesh has no inside, so
+// there any hit counts.
+static std::optional<float> PassesThrough(const Point3& p1, const Point3& p2, Body& b, const Thresholds& th) {
+    const TriTree& tree = b.Tree();
+    const std::vector<float> hits = tree.Hits(p1, p2);
+    if (hits.empty()) return std::nullopt;
+    if (!b.closed) return hits.front();
+    const Point3 dir = Unit(p2 - p1);
+    for (size_t i = 0; i + 1 < hits.size(); ++i) {
+        if (hits[i + 1] - hits[i] <= 2 * th.tol) continue;  // too short to hold a point that deep
+        const Point3 middle = p1 + dir * ((hits[i] + hits[i + 1]) / 2);
+        if (tree.Distance(middle) > th.tol && tree.Inside(middle, th.eps)) return hits[i];
+    }
+    return std::nullopt;
+}
 
 static bool InBox(const Point3& p, const Aabb& b, float pad) {
     return p.x >= b.lo.x - pad && p.x <= b.hi.x + pad && p.y >= b.lo.y - pad && p.y <= b.hi.y + pad &&
@@ -1707,9 +1777,26 @@ static bool BoxesMeet(const Aabb& a, const Aabb& b, float pad) {
            a.lo.z - pad <= b.hi.z && b.lo.z - pad <= a.hi.z;
 }
 
+// Halfway through a closed mesh under one of its faces, or nullopt where the
+// face has nothing behind it.
+static std::optional<Point3> MiddleUnder(Body& a, size_t face, const Thresholds& th) {
+    const auto& f = a.mesh.faces[face];
+    const Point3 &p = a.mesh.verts[f[0]], &q = a.mesh.verts[f[1]], &r = a.mesh.verts[f[2]];
+    const Point3 center = (p + q + r) / 3.0f, normal = CrossProd(q - p, r - p);
+    if (Length(normal) == 0) return std::nullopt;
+    const Point3 in = -Unit(normal);
+    for (const float hit : a.Tree().Hits(center, center + in * (Length(a.box.hi - a.box.lo) + 1))) {
+        if (hit <= th.tol) continue;
+        const Point3 middle = center + in * (hit / 2);
+        if (a.Tree().Inside(middle, th.eps)) return middle;
+        break;
+    }
+    return std::nullopt;
+}
+
 // a's vertices and edges measured against b's surface. Only vertices within
 // near_gap of b's bounds are measured; the others are clear of it.
-static Side Measure(const Body& a, Body& b, const Thresholds& th) {
+static Side Measure(Body& a, Body& b, const Thresholds& th) {
     const TriTree& tree = b.Tree();
     Side side;
     const size_t n = a.mesh.verts.size();
@@ -1729,6 +1816,11 @@ static Side Measure(const Body& a, Body& b, const Thresholds& th) {
             side.gapAt = p;
         }
     }
+    for (const auto& f : a.mesh.faces) {
+        const Point3 &p = a.mesh.verts[f[0]], &q = a.mesh.verts[f[1]], &r = a.mesh.verts[f[2]];
+        const Point3 center = (p + q + r) / 3.0f, normal = CrossProd(q - p, r - p);
+        if (Length(normal) > 0 && InBox(center, b.box, th.tol) && tree.SharesPlane(center, Unit(normal), th.tol)) ++side.coplanar;
+    }
     // No vertex inside: parts that overlap with coplanar faces (two boxes
     // sharing their side planes) put every vertex ON the other surface and
     // every edge IN it, so neither test sees the overlap. Face centers do.
@@ -1742,6 +1834,23 @@ static Side Measure(const Body& a, Body& b, const Thresholds& th) {
             if (d > side.depth) { side.depth = d; side.depthAt = p; }
         }
     }
+    // Still none, and faces lying in b's surface: a duplicate left in place has
+    // all of them there. The two share volume when the middle of a, under such
+    // a face, is inside b as well.
+    int tries = 0;
+    for (size_t i = 0; side.inside == 0 && a.closed && b.closed && i < a.mesh.faces.size() && tries < 32; ++i) {
+        const auto& f = a.mesh.faces[i];
+        const Point3 p = (a.mesh.verts[f[0]] + a.mesh.verts[f[1]] + a.mesh.verts[f[2]]) / 3.0f;
+        if (!InBox(p, b.box, th.tol) || tree.Distance(p) > th.tol) continue;
+        ++tries;
+        const std::optional<Point3> middle = MiddleUnder(a, i, th);
+        if (!middle) continue;
+        const float d = tree.Distance(*middle);
+        if (d <= th.tol || !tree.Inside(*middle, th.eps)) continue;
+        ++side.inside;
+        side.depth = d;
+        side.depthAt = *middle;
+    }
     const auto clear = [&](int i) { return (dist[i] < 0 || dist[i] > th.tol) && !inside[i]; };
     std::unordered_set<uint64_t> tested;
     for (const auto& f : a.mesh.faces) {
@@ -1753,7 +1862,7 @@ static Side Measure(const Body& a, Body& b, const Thresholds& th) {
             span.Grow(p1);
             span.Grow(p2);
             if (!BoxesMeet(span, b.box, 0) || !tested.insert(EdgeKey(i1, i2)).second) continue;
-            if (const std::optional<float> t = tree.FirstHit(p1, p2)) {
+            if (const std::optional<float> t = PassesThrough(p1, p2, b, th)) {
                 ++side.crossings;
                 if (!side.crossAt) side.crossAt = p1 + Unit(p2 - p1) * *t;
             }
@@ -1794,6 +1903,7 @@ static PairRow MeasurePair(Body& a, Body& b, const Thresholds& th) {
     out.row["gap"] = gap == kInf ? nb::none() : nb::object(nb::float_(gap));
     out.row["inside_vertices"] = ab.inside + ba.inside;
     out.row["edge_crossings"] = crossings;
+    out.row["coplanar_faces"] = ab.coplanar + ba.coplanar;
     out.row["depth_point"] = PointOrNone(ab.depth >= ba.depth ? ab.depthAt : ba.depthAt);
     out.row["gap_point"] = PointOrNone(ab.gap <= ba.gap ? ab.gapAt : ba.gapAt);
     out.row["crossing_point"] = PointOrNone(ab.crossAt ? ab.crossAt : ba.crossAt);
@@ -1817,24 +1927,29 @@ static Thresholds ContactThresholds(double tolerance, double nearGap) {
     return {tol, gap, tol * 0.01f};
 }
 
-static nb::dict Contacts(NodesArg nodes, NodesOrNone against, double tolerance, double nearGap, bool includeSeparate) {
+static nb::dict Contacts(NodesArg nodes, NodesOrNone against, double tolerance, double nearGap, bool includeSeparate,
+                         int maxFaces, double timeBudget, int maxPairs) {
     RequireMain();
+    if (maxFaces < 0 || !std::isfinite(timeBudget) || timeBudget < 0)
+        throw BadParam("max_faces and time_budget are limits, 0 for none");
+    if (maxPairs < 1) throw BadParam("max_pairs must be at least 1");
+    const auto started = std::chrono::steady_clock::now();
+    const auto elapsed = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count(); };
     const Thresholds th = ContactThresholds(tolerance, nearGap);
     const std::vector<INode*> setA = UniqueNodes(nodes, "contacts");
     const std::vector<INode*> setB = against.is_none() ? std::vector<INode*>() : UniqueNodes(against, "contacts against");
-    for (INode* node : setB)
-        if (std::find(setA.begin(), setA.end(), node) != setA.end())
-            throw BadParam("'" + NodeName(node) + "' is in both nodes and against; each node goes in one of them");
+    const auto has = [](const std::vector<INode*>& set, INode* node) { return std::find(set.begin(), set.end(), node) != set.end(); };
 
     const TimeValue t = Now();
     std::vector<std::unique_ptr<Body>> bodies;
     nb::list skipped;
     std::string skippedText;
-    const auto add = [&](INode* node, bool inAgainst) {
+    const auto add = [&](INode* node, bool inNodes, bool inAgainst) {
         std::optional<TriMesh> mesh = EvalMesh(node, t, true);
-        if (mesh && !mesh->faces.empty()) {
+        const bool tooMany = mesh && maxFaces && mesh->faces.size() > size_t(maxFaces);
+        if (mesh && !mesh->faces.empty() && !tooMany) {
             CheckMesh(*mesh, node);
-            auto body = std::make_unique<Body>(Body{node, std::move(*mesh), Aabb(), false, inAgainst});
+            auto body = std::make_unique<Body>(Body{node, std::move(*mesh), Aabb(), false, inNodes, inAgainst});
             for (const Point3& p : body->mesh.verts) body->box.Grow(p);
             body->closed = Closed(body->mesh);
             bodies.push_back(std::move(body));
@@ -1842,16 +1957,20 @@ static nb::dict Contacts(NodesArg nodes, NodesOrNone against, double tolerance, 
         }
         nb::dict row;
         row["node"] = Wrap(node);
-        row["reason"] = mesh ? "empty_mesh" : "not_mesh";
+        row["reason"] = tooMany ? "face_limit" : mesh ? "empty_mesh" : "not_mesh";
         row["class"] = ClassOf(node);
+        if (tooMany) row["faces"] = mesh->faces.size();
         skipped.append(row);
-        skippedText += (skippedText.empty() ? "; skipped " : ", ") + NodeName(node) + " (" + (mesh ? "empty" : ClassOf(node)) + ")";
+        skippedText += (skippedText.empty() ? "; skipped " : ", ") + NodeName(node) + " (" +
+                       (tooMany ? std::to_string(mesh->faces.size()) + " faces" : mesh ? "empty" : ClassOf(node)) + ")";
     };
-    for (INode* node : setA) add(node, false);
-    for (INode* node : setB) add(node, true);
+    // A node may be in both: it is measured against the others, never itself.
+    for (INode* node : setA) add(node, true, has(setB, node));
+    for (INode* node : setB)
+        if (!has(setA, node)) add(node, false, true);
 
-    const auto inB = std::count_if(bodies.begin(), bodies.end(), [](const auto& b) { return b->inAgainst; });
-    if (!setB.empty() && (inB == 0 || inB == std::ptrdiff_t(bodies.size())))
+    const auto any = [&](bool Body::* in) { return std::any_of(bodies.begin(), bodies.end(), [&](const auto& b) { return (*b).*in; }); };
+    if (!setB.empty() && (!any(&Body::inNodes) || !any(&Body::inAgainst)))
         throw BadParam("contacts needs a mesh in nodes and one in against" + skippedText);
     if (bodies.size() < 2) throw BadParam("contacts needs at least two meshes" + skippedText);
 
@@ -1859,16 +1978,25 @@ static nb::dict Contacts(NodesArg nodes, NodesOrNone against, double tolerance, 
     for (size_t i = 0; i < bodies.size(); ++i)
         for (size_t j = i + 1; j < bodies.size(); ++j) {
             Body &a = *bodies[i], &b = *bodies[j];
-            const bool wanted = setB.empty() || a.inAgainst != b.inAgainst;
+            const bool wanted = setB.empty() || (a.inNodes && b.inAgainst) || (b.inNodes && a.inAgainst);
             if (wanted && BoxesMeet(a.box, b.box, th.nearGap)) pairs.push_back({&a, &b});
         }
-    constexpr size_t kMaxPairs = 5000;
-    if (pairs.size() > kMaxPairs)
-        throw BadParam(std::to_string(pairs.size()) + " pairs to measure is more than " + std::to_string(kMaxPairs) +
-                       "; pass fewer nodes, or check them against a few with against=");
+    if (pairs.size() > size_t(maxPairs))
+        throw BadParam(std::to_string(pairs.size()) + " pairs to measure is more than max_pairs (" + std::to_string(maxPairs) +
+                       "); pass fewer nodes, check them against a few with against=, or raise it");
 
+    // Fewest faces first, so a run that ends at the time budget has covered most pairs.
+    if (timeBudget > 0)
+        std::stable_sort(pairs.begin(), pairs.end(), [](const auto& x, const auto& y) {
+            return x.first->mesh.faces.size() + x.second->mesh.faces.size() <
+                   y.first->mesh.faces.size() + y.second->mesh.faces.size();
+        });
     std::vector<PairRow> rows;
-    for (auto [a, b] : pairs) rows.push_back(MeasurePair(*a, *b, th));
+    for (auto [a, b] : pairs) {
+        if (timeBudget > 0 && elapsed() > timeBudget) break;
+        rows.push_back(MeasurePair(*a, *b, th));
+    }
+    const size_t measured = rows.size();
     std::sort(rows.begin(), rows.end(), [](const PairRow& x, const PairRow& y) {
         return std::tie(x.status, y.depth, x.gap) < std::tie(y.status, x.depth, y.gap);
     });
@@ -1891,7 +2019,156 @@ static nb::dict Contacts(NodesArg nodes, NodesOrNone against, double tolerance, 
     out["pairs"] = shown;
     out["open_meshes"] = openMeshes;
     out["skipped"] = skipped;
+    out["candidate_pairs"] = pairs.size();
+    out["complete"] = measured == pairs.size();
     return out;
+}
+
+// ── Rays ─────────────────────────────────────────────────────────
+
+static bool RayMeetsNode(INode* node, TimeValue t, const Point3& origin, const Point3& dir, float length) {
+    ObjectState os = node->EvalWorldState(t);
+    if (!os.obj) return false;
+    Box3 box;
+    Matrix3 tm = node->GetObjTMAfterWSM(t);
+    os.obj->GetDeformBBox(t, box, &tm, FALSE);
+    if (box.IsEmpty()) return false;
+    const float pad = 1e-3f + 1e-5f * Length(box.pmax - box.pmin);
+    Aabb around;
+    around.Grow(box.pmin - Point3(pad, pad, pad));
+    around.Grow(box.pmax + Point3(pad, pad, pad));
+    return RayMeetsBox(origin, Point3(1.0f / dir.x, 1.0f / dir.y, 1.0f / dir.z), around, length);
+}
+
+static void VisibleGeometry(INode* parent, TimeValue t, std::vector<INode*>& out) {
+    for (int i = 0; i < parent->NumberOfChildren(); ++i) {
+        INode* node = parent->GetChildNode(i);
+        if (!node->IsNodeHidden(TRUE)) {
+            ObjectState os = node->EvalWorldState(t);
+            if (os.obj && os.obj->SuperClassID() == GEOMOBJECT_CLASS_ID && HasMesh(os.obj)) out.push_back(node);
+        }
+        VisibleGeometry(node, t, out);
+    }
+}
+
+// The handle and world bounds (x0, y0, z0, x1, y1, z1) of every visible mesh: what a script moved shows in two of them.
+static nb::list VisibleBounds() {
+    RequireMain();
+    const TimeValue t = Now();
+    std::vector<INode*> nodes;
+    VisibleGeometry(GetCOREInterface()->GetRootNode(), t, nodes);
+    nb::list out;
+    for (INode* node : nodes) {
+        ObjectState os = node->EvalWorldState(t);
+        if (!os.obj) continue;
+        Box3 box;
+        Matrix3 tm = node->GetObjTMAfterWSM(t);
+        os.obj->GetDeformBBox(t, box, &tm, FALSE);
+        if (box.IsEmpty()) continue;
+        out.append(nb::make_tuple((unsigned long long)Animatable::GetHandleByAnim(node),
+                                  nb::make_tuple(box.pmin.x, box.pmin.y, box.pmin.z, box.pmax.x, box.pmax.y, box.pmax.z)));
+    }
+    return out;
+}
+
+// The nodes given, or all visible geometry.
+static std::vector<INode*> Surfaces(nb::handle nodes, const char* what) {
+    if (!nodes.is_none()) return UniqueNodes(nodes, what);
+    std::vector<INode*> out;
+    VisibleGeometry(GetCOREInterface()->GetRootNode(), Now(), out);
+    return out;
+}
+
+static std::optional<Hit> Raycast(PointArg origin, PointArg direction, NodesOrNone nodes, double maxDistance) {
+    RequireMain();
+    const Point3 from = ToPoint3(origin.value, "origin"), along = ToPoint3(direction.value, "direction");
+    if (Length(along) == 0) throw BadParam("direction must not be (0, 0, 0)");
+    if (!std::isfinite(maxDistance) || maxDistance < 0) throw BadParam("max_distance is a distance, 0 for no limit");
+    const Point3 dir = Unit(along);
+    const TimeValue t = Now();
+    float best = maxDistance > 0 ? float(maxDistance) : kInf;
+    INode* hit = nullptr;
+    Point3 normal;
+    for (INode* node : Surfaces(nodes, "raycast")) {
+        if (!RayMeetsNode(node, t, from, dir, best)) continue;
+        const std::optional<TriMesh> mesh = EvalMesh(node, t, true);
+        if (!mesh) continue;
+        for (const auto& f : mesh->faces) {
+            const Point3 &a = mesh->verts[f[0]], &b = mesh->verts[f[1]], &c = mesh->verts[f[2]];
+            float at;
+            if (!RayTriangle(from, dir, a, b, c, at) || at < 0 || at > best || (hit && at == best)) continue;
+            best = at;
+            hit = node;
+            normal = Unit(CrossProd(b - a, c - a));
+        }
+    }
+    if (!hit) return std::nullopt;
+    if (DotProd(normal, dir) > 0) normal = -normal;  // a back face: the side the ray came from
+    return Hit{Wrap(hit), MakePoint3(from + dir * best), MakePoint3(normal), double(best)};
+}
+
+// How far `body` moves along dir before it meets `other`: over its own vertices
+// against the other surface, and over the other's vertices against its own.
+static std::optional<float> Clearance(Body& body, Body& other, const Point3& dir, const Point3& lift) {
+    std::optional<float> best;
+    const auto meet = [&](const TriTree& tree, const Point3& from, const Point3& to) {
+        const std::vector<float> hits = tree.Hits(from, to);
+        if (!hits.empty() && (!best || hits.front() < *best)) best = hits.front();
+    };
+    float reach = Length(lift) + 1;
+    for (const Aabb* box : {&body.box, &other.box}) reach += Length(box->hi - box->lo);
+    reach += Length((body.box.lo + body.box.hi) / 2.0f - (other.box.lo + other.box.hi) / 2.0f);
+    for (const Point3& p : body.mesh.verts) meet(other.Tree(), p + lift, p + lift + dir * reach);
+    for (const Point3& p : other.mesh.verts) meet(body.Tree(), p - lift, p - lift - dir * reach);
+    return best;
+}
+
+static Node Drop(const Node& n, NodesOrNone onto, double gap) {
+    RequireMain();
+    INode* node = Resolve(n);
+    if (!std::isfinite(gap)) throw BadParam("gap must be a finite distance");
+    const TimeValue t = Now();
+    const Point3 down(0.f, 0.f, -1.f);
+    const auto body = [&](INode* of) {
+        auto out = std::make_unique<Body>(Body{of, RequireMesh(of, t, true), Aabb(), false, false, false});
+        for (const Point3& p : out->mesh.verts) out->box.Grow(p);
+        return out;
+    };
+    // The node's children move with it, so none of them is what it lands on.
+    const auto below = [&](INode* other) {
+        for (INode* up = other; up; up = up->GetParentNode())
+            if (up == node) return true;
+        return false;
+    };
+    const std::unique_ptr<Body> moving = body(node);
+    if (moving->mesh.faces.empty()) throw BadParam(Quoted(node) + " has an empty mesh");
+    std::vector<std::unique_ptr<Body>> under;
+    float top = moving->box.hi.z;
+    for (INode* other : Surfaces(onto, "drop onto")) {
+        if (below(other)) continue;
+        std::unique_ptr<Body> b = body(other);
+        if (b->mesh.faces.empty() || b->box.lo.x > moving->box.hi.x || b->box.hi.x < moving->box.lo.x ||
+            b->box.lo.y > moving->box.hi.y || b->box.hi.y < moving->box.lo.y)
+            continue;
+        top = std::max(top, b->box.hi.z);
+        under.push_back(std::move(b));
+    }
+    // From one object height up, which frees one sunk into the surface; when
+    // nothing is under it there, from above everything.
+    const float height = moving->box.hi.z - moving->box.lo.z;
+    for (const float raise : {height, top - moving->box.lo.z + height}) {
+        const Point3 lift(0.f, 0.f, raise);
+        std::optional<float> fall;
+        INode* landed = nullptr;
+        for (const auto& other : under) {
+            const std::optional<float> clear = Clearance(*moving, *other, down, lift);
+            if (clear && (!fall || *clear < *fall)) fall = clear, landed = other->node;
+        }
+        if (!landed) continue;
+        MoveBy(node, Point3(0.f, 0.f, raise - *fall + float(gap)));
+        return Wrap(landed);
+    }
+    throw NotFound("nothing is under " + Quoted(node) + (onto.is_none() ? "" : " among the nodes given"));
 }
 
 // ── Binding ──────────────────────────────────────────────────────
@@ -1964,16 +2241,34 @@ void BindMesh(nb::module_& m) {
         "World orientation: pivot, unit local axes (x, y, z), matrix rows, bbox center and size, pivot_to_center. "
         "Keys: {'pivot', 'axes', 'matrix', 'center', 'size', 'pivot_to_center'}.");
 
-    m.def("create_mesh", &CreateMesh, "name"_a, "verts"_a, "faces"_a,
+    m.def("create_mesh", &CreateMesh, "name"_a, "verts"_a, "faces"_a, "uvs"_a = nb::none(), "smooth"_a = 0.0,
+        "material_ids"_a = nb::none(), "weld"_a = nb::none(),
         "Create an Editable Poly from world vertices and polygons of 1-based vertex IDs, counterclockwise seen from "
-        "outside, as one undo step: create_mesh('Tri', [(0, 0, 0), (10, 0, 0), (0, 10, 0)], [(1, 2, 3)]).");
+        "outside, as one undo step: create_mesh('Tri', [(0, 0, 0), (10, 0, 0), (0, 10, 0)], [(1, 2, 3)]). uvs holds one "
+        "(u, v) per vertex or per face corner, or is the size in scene units one repeat of a texture covers (box "
+        "projection); smooth is the angle in degrees up to which neighbouring faces shade as one surface; material_ids "
+        "holds one 1-based ID per face; weld joins points that close. Faces wound against their neighbours are turned "
+        "round. Up to a million faces.");
+    m.def("raycast", &Raycast, "origin"_a, "direction"_a, "nodes"_a.none() = nb::none(), "max_distance"_a = 0.0,
+        "The first surface a ray meets as a Hit (node, point, normal, distance), or None: "
+        "raycast((0, 0, 100), (0, 0, -1), floor). Evaluated meshes, both sides of a face, the normal toward the "
+        "origin; without nodes, all visible geometry.");
+    AddMethod<Node>("drop", &Drop, "onto"_a.none() = nb::none(), "gap"_a = 0.0,
+        "Move the node straight down until its surface rests on what is under it, and return the node it landed on: "
+        "vase.drop(table). onto limits it to those nodes; without it, all visible geometry. A node sunk into the "
+        "surface comes up onto it. gap leaves that much space, negative to sink in.");
+    m.def("_visible_bounds", &VisibleBounds, "Handle and world bounds of every visible mesh.");
     m.def("contacts", &Contacts, "nodes"_a, "against"_a.none() = nb::none(), "tolerance"_a = 0.0, "near_gap"_a = 0.0,
-        "include_separate"_a = false,
+        "include_separate"_a = false, "max_faces"_a = 0, "time_budget"_a = 0.0, "max_pairs"_a = 5000,
         "Evaluated meshes that penetrate, intersect, touch or nearly touch, worst first: contacts(legs, "
         "against=[floor, seat]) checks each leg against those only. tolerance and near_gap default to 0.1 mm and "
         "10 mm in scene units; depth is a lower and gap an upper bound, both from vertices. Nodes without a mesh "
-        "are listed in 'skipped'. pairs are {'a', 'b', 'status', 'depth', 'gap', ...} and summary counts them by status. "
-        "Keys: {'tolerance', 'near_gap', 'summary', 'pairs', 'open_meshes', 'skipped'}.");
+        "are listed in 'skipped', and with max_faces those with more. Parts set against each other are touching, not "
+        "intersecting. time_budget (seconds) stops the measuring, fewest faces first: 'complete' is then False and the "
+        "pairs beyond it are unchecked. pairs are {'a', 'b', 'status', 'depth', 'gap', 'coplanar_faces', ...}, the "
+        "last the faces that lie in a face of the other looking the same way and flicker; summary counts them by "
+        "status. Keys: {'tolerance', 'near_gap', 'summary', 'pairs', 'open_meshes', 'skipped', 'candidate_pairs', "
+        "'complete'}.");
 }
 
 } // namespace MX_ABI_TAG

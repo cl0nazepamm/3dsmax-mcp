@@ -3,6 +3,7 @@
 // describe a class before any instance exists. The values go through the
 // shared ParamCodec, the same model _mx's params use.
 #include "mcp_bridge/native_handlers.h"
+#include "mcp_bridge/script_hold.h"
 #include "mcp_bridge/core_bridge.h"
 #include "mcp_bridge/param_codec.h"
 
@@ -31,7 +32,14 @@ ClassDesc* ClassByKind(const std::string& name, const std::string& kind) {
         if (ClassDesc* cd = ParamCodec::ScriptClass(name, {})) return cd;
         throw ParamCodec::Error("NOT_FOUND", "No class named '" + name + "'; check the MAXScript class name");
     }
-    const std::string k = ParamCodec::Folded(kind);
+    // Words that mean a kind above.
+    static const std::map<std::string, std::string> kMeans = {
+        {"texturemap", "texmap"}, {"texture", "texmap"}, {"textures", "texmap"}, {"maps", "texmap"}, {"materials", "material"},
+        {"object", "geometry"}, {"geometryclass", "geometry"}, {"primitive", "geometry"}, {"modifiers", "modifier"},
+        {"spline", "shape"}, {"lights", "light"}, {"cameras", "camera"}, {"helpers", "helper"},
+        {"spacewarpobject", "spacewarp"}, {"spacewarpmodifier", "wsmodifier"}, {"rendererclass", "renderer"}};
+    const auto means = kMeans.find(ParamCodec::Folded(kind));
+    const std::string k = means == kMeans.end() ? ParamCodec::Folded(kind) : means->second;
     std::vector<SClass_ID> sids;
     std::vector<std::string> names;
     for (const KindEntry& entry : kKinds) {
@@ -94,7 +102,7 @@ std::string NativeHandlers::Parameters(const std::string& params, MCPBridgeGUP* 
             json values = json::object();
             for (const json& name : names) {
                 if (!ParamCodec::IsString(name)) ParamCodec::Fail("names must be strings");
-                values[name.get<std::string>()] = ParamCodec::Get(owner, name.get<std::string>(), t);
+                values[name.get<std::string>()] = ParamCodec::Tidy(ParamCodec::Get(owner, name.get<std::string>(), t));
             }
             out = {{"class", MaxScriptVisibleClassName(owner)}, {"owner", ParamCodec::OwnerLabel(owner)}, {"values", values}};
         } else if (action == "set") {
@@ -103,7 +111,7 @@ std::string NativeHandlers::Parameters(const std::string& params, MCPBridgeGUP* 
             json readback = json::object();
             json warnings = json::array();
             ParamCodec::Apply(owner, values, t, &readback, &warnings);
-            GetCOREInterface()->RedrawViews(t);
+            ScriptHold::Redraw(t);
             out = {{"class", MaxScriptVisibleClassName(owner)}, {"owner", ParamCodec::OwnerLabel(owner)},
                    {"values", readback}, {"set", values.size()}};
             if (!warnings.empty()) out["warnings"] = warnings;

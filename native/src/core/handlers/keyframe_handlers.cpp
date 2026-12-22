@@ -1,4 +1,5 @@
 #include "mcp_bridge/native_handlers.h"
+#include "mcp_bridge/script_hold.h"
 #include "mcp_bridge/handler_helpers.h"
 #include "mcp_bridge/core_bridge.h"
 
@@ -1445,7 +1446,7 @@ static json ManageTimeline(const json& p, Interface* ip) {
         ip->SetTime(requestedCurrent, TRUE);
         applied.push_back("current_frame");
     } else if (!applied.empty()) {
-        ip->RedrawViews(ip->GetTime());
+        ScriptHold::Redraw(ip->GetTime());
     }
 
     const Interval range = ip->GetAnimRange();
@@ -1866,7 +1867,7 @@ std::string NativeHandlers::KeyframeTracks(const std::string& params, MCPBridgeG
         for (const TrackRef& tr : tracks) {
             if (tr.ctrl) tr.ctrl->NotifyDependents(FOREVER, PART_ALL, REFMSG_CHANGE);
         }
-        ip->RedrawViews(ip->GetTime());
+        ScriptHold::Redraw(ip->GetTime());
 
         if (p.contains("from_time") && JsonIsNumber(p["from_time"]) &&
             p.contains("to_time") && JsonIsNumber(p["to_time"])) {

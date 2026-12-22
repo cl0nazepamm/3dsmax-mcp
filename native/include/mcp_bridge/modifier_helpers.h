@@ -57,7 +57,35 @@ inline ClassDesc* FindModifierClass(const std::string& name) {
             }
         }
     }
-    return nullptr;
+    // Still none: the name with its spaces and underscores left out or put in
+    // (EditPoly, Turbo_Smooth), when only one class is called that.
+    const auto folded = [](const wchar_t* name) {
+        std::wstring out;
+        for (const wchar_t* c = name; c && *c; ++c)
+            if (*c != L' ' && *c != L'_' && *c != L'-') out.push_back(towlower(*c));
+        return out;
+    };
+    const std::wstring loose = folded(wanted.c_str());
+    ClassDesc* only = nullptr;
+    for (SClass_ID superClassId : {OSM_CLASS_ID, WSM_CLASS_ID}) {
+        SubClassList* list = directory.GetClassList(superClassId);
+        if (!list || loose.empty()) continue;
+        for (int access : {ACC_PUBLIC, ACC_PRIVATE}) {
+            for (int index = list->GetFirst(access); index >= 0; index = list->GetNext(access)) {
+                ClassEntry& entry = (*list)[index];
+                ClassDesc* descriptor = entry.CD();
+                if (!descriptor) continue;
+                bool matches = false;
+                for (const MCHAR* alias : {descriptor->InternalName(), descriptor->NonLocalizedClassName(), descriptor->ClassName()})
+                    matches = matches || (alias && folded(alias) == loose);
+                if (!matches) continue;
+                ClassDesc* full = entry.FullCD();
+                if (!full || (only && only->ClassID() != full->ClassID())) return nullptr;
+                only = full;
+            }
+        }
+    }
+    return only;
 }
 
 // No unscoped fallback: a position controller is also named "Surface".

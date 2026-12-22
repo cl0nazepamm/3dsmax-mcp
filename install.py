@@ -22,7 +22,6 @@ import tempfile
 from pathlib import Path
 
 from maxmcp.opencode_config import resolve_opencode_config, update_opencode
-from maxmcp.user_config import TOOL_PROFILES, with_ini_value
 from maxmcp.user_macros import prune_retired_user_macros
 
 ROOT = Path(__file__).resolve().parent
@@ -93,33 +92,6 @@ def installer_banner() -> str:
     if sys.stdout.isatty():
         return banner
     return ANSI_CSI_RE.sub("", banner).translate(REDIRECTED_BANNER_TRANSLATION)
-
-
-def choose_tool_profile(requested: str | None = None) -> str:
-    """Select which tools MCP clients list (maxmcp/profiles.py)."""
-    if requested:
-        normalized = requested.strip().lower()
-        if normalized not in TOOL_PROFILES:
-            raise ValueError(f"Unsupported tool profile: {requested}")
-        return normalized
-
-    print("\nMCP tool profile (how the model reaches the 3ds Max tools):")
-    print("  1) Code (default) - the model works in Python inside 3ds Max, through an API built for")
-    print("     agents: the 3ds Max SDK as Python objects, and every tool as a function. One script")
-    print("     does a whole task, checks its own result and is a single undo step")
-    print("  2) Full (deprecated) - every tool listed for the model to call one at a time")
-    print("  Listed tools are sent with every request, so a longer list takes room from each one.")
-    try:
-        choice = input("  Choice [1]: ").strip()
-    except EOFError:
-        choice = ""
-    return "full" if choice == "2" else "code"
-
-
-def set_ini_value(path: Path, section: str, key: str, value: str) -> None:
-    """Update one INI value while preserving unrelated comments and formatting."""
-    text = path.read_text("utf-8") if path.exists() else ""
-    path.write_text(with_ini_value(text, section, key, value), "utf-8")
 
 
 # Extract list of supported years from GUP_SRCS
@@ -335,7 +307,7 @@ def fetch_max_packages(years: list[int]) -> bool:
         return False
 
 
-def deploy_config(tool_profile: str = TOOL_PROFILES[0]) -> bool:
+def deploy_config() -> bool:
     print(f"\n[1/4] User config -> {CONFIG_DIR}")
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -347,9 +319,6 @@ def deploy_config(tool_profile: str = TOOL_PROFILES[0]) -> bool:
     else:
         CONFIG_DST.write_text("[mcp]\n", "utf-8")
         print("  mcp_config.ini: created default")
-
-    set_ini_value(CONFIG_DST, "mcp", "tool_profile", tool_profile)
-    print(f"  MCP tools:       {tool_profile}")
 
     return True
 
@@ -628,7 +597,7 @@ def register_agents() -> bool:
         error = run_agent_command(cmd)
         if error and agent == "claude" and "already exists" in error:
             # `claude mcp add` never overwrites, so an existing entry would keep its
-            # old launch command. Replace it, keeping env such as MCP_TOOL_PROFILE.
+            # old launch command. Replace it, keeping env such as MCP_IMAGE_MAX_EDGE.
             env = claude_user_env()
             error = run_agent_command([agent, "mcp", "remove", "3dsmax-mcp", "--scope", "user"])
             if not error:
@@ -658,11 +627,6 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Skip installing the agent skill.",
     )
-    parser.add_argument(
-        "--tool-profile",
-        choices=TOOL_PROFILES,
-        help="Which tools MCP clients list; omit to choose interactively.",
-    )
     return parser.parse_args()
 
 
@@ -682,9 +646,7 @@ def main() -> int:
     else:
         print("\nNo 3ds Max installations detected (2023–2027).")
 
-    tool_profile = choose_tool_profile(args.tool_profile)
-
-    deploy_config(tool_profile=tool_profile)
+    deploy_config()
     package_ok = deploy_application_package()
     fetch_max_packages([year for year in map(max_year_for, found) if year])
     install_skill(skip_skill=args.skip_skill)
@@ -700,7 +662,6 @@ def main() -> int:
     if not package_ok:
         print("\n  application package install failed; see messages above.")
     print("  the MCP server starts automatically when your agent connects.")
-    print(f"  MCP tool profile: {tool_profile}")
     print("\n ")
     print("\n  and thank you for installing 3dsmax-mcp!")
     print("\n  clone.llc // Metaverse Makers. 2026")

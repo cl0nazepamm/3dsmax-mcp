@@ -1,4 +1,5 @@
 #include "mcp_bridge/native_handlers.h"
+#include "mcp_bridge/script_hold.h"
 #include "mcp_bridge/handler_helpers.h"
 #include "mcp_bridge/core_bridge.h"
 
@@ -1675,7 +1676,7 @@ std::string NativeHandlers::ReplicateMaterialApply(const std::string& params, MC
         }
 
         targetMaterial->NotifyDependents(FOREVER, PART_ALL, REFMSG_CHANGE);
-        ip->RedrawViews(t);
+        ScriptHold::Redraw(t);
 
         json verification = json::object();
         if (verify) {

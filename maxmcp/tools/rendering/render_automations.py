@@ -136,7 +136,10 @@ def render_automations(
     crop: IntList | None = None,
     capture_target: str = "vray_vfb",
 ) -> dict:
-    """Arm a done-signal for the NEXT Render Setup render, then report when it finishes.
+    """Stop, cancel or abort a running render; or arm a done-signal that reports when the NEXT Render Setup render finishes.
+
+    action="cancel" stops the render that holds 3ds Max: one of mx.render, render_setup or Render
+    Setup. Call it with run_python(where="server"): a script inside 3ds Max waits for that render.
 
     Use this for long, multi-frame (Time Output), or user-triggered Render Setup renders —
     for a scripted single still, use render_setup(render=...) instead.
@@ -154,7 +157,7 @@ def render_automations(
                Max — "rendering" until it exists, else the completion record
                (the post-render event confirms the render ended, not its outcome;
                a crash or failure before that event can leave no signal).
-      cancel   Request cancellation through Max's abort flag using a separate
+      cancel   Request cancellation of a Render Setup or render_setup render using a separate
                native pipe connection pinned to the same Max instance. It bypasses
                the normal connection's in-flight render. Cancellation is cooperative:
                the renderer must check the flag. A cancelling response is not proof

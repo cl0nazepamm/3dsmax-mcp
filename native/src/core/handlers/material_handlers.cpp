@@ -1,4 +1,5 @@
 #include "mcp_bridge/native_handlers.h"
+#include "mcp_bridge/script_hold.h"
 #include "mcp_bridge/param_codec.h"
 #include "mcp_bridge/handler_helpers.h"
 #include "mcp_bridge/core_bridge.h"
@@ -242,7 +243,7 @@ std::string NativeHandlers::AssignMaterial(const std::string& params, MCPBridgeG
                 // Get the material name back
                 std::string mtlName = RunMAXScriptChecked("__mcp_tmp_mtl.name");
                 std::string mtlClass = RunMAXScriptChecked("(classOf __mcp_tmp_mtl) as string");
-                ip->RedrawViews(t);
+                ScriptHold::Redraw(t);
 
                 json result;
                 result["message"] = "Created " + mtlClass + " \"" + mtlName +
@@ -346,7 +347,7 @@ std::string NativeHandlers::AssignMaterial(const std::string& params, MCPBridgeG
         }
 
         mtl->NotifyDependents(FOREVER, PART_ALL, REFMSG_CHANGE);
-        ip->RedrawViews(t);
+        ScriptHold::Redraw(t);
 
         json result;
         result["message"] = "Created " + SanitizeScriptName(WideToUtf8(mtl->ClassName().data())) + " \"" +
@@ -373,10 +374,10 @@ std::string NativeHandlers::SetMaterialProperty(const std::string& params, MCPBr
         json p = json::parse(params, nullptr, false);
         std::string name = p.value("name", "");
         std::string prop = p.value("property", "");
-        // A JSON value (number, bool, list, object) goes through the shared
-        // parameter codec; a string stays a MAXScript-style literal.
+        // A JSON value (number, bool, list, object) or a "#rrggbb" color goes through
+        // the shared parameter codec; another string stays a MAXScript-style literal.
         const json valueJson = p.contains("value") ? p["value"] : json("");
-        const bool typedValue = !ParamCodec::IsString(valueJson);
+        const bool typedValue = !ParamCodec::IsString(valueJson) || ParamCodec::IsHexColor(valueJson);
         std::string value = typedValue ? valueJson.dump() : valueJson.get<std::string>();
         int subMatIndex = p.value("sub_material_index", 0);
 
@@ -412,7 +413,7 @@ std::string NativeHandlers::SetMaterialProperty(const std::string& params, MCPBr
             json warnings = json::array();
             ParamCodec::Set(mtl, prop, valueJson, t, &warnings);
             mtl->NotifyDependents(FOREVER, PART_ALL, REFMSG_CHANGE);
-            ip->RedrawViews(t);
+            ScriptHold::Redraw(t);
             json result = json::parse(propertyResult("Set " + WideToUtf8(mtl->GetName().data()) + "." + prop));
             result["value"] = ParamCodec::Get(mtl, prop, t);
             if (!warnings.empty()) result["warnings"] = warnings;
@@ -422,7 +423,7 @@ std::string NativeHandlers::SetMaterialProperty(const std::string& params, MCPBr
         // Pure SDK path: try IParamBlock2 first
         if (SetParamByName((Animatable*)mtl, prop, value, t)) {
             mtl->NotifyDependents(FOREVER, PART_ALL, REFMSG_CHANGE);
-            ip->RedrawViews(t);
+            ScriptHold::Redraw(t);
             return propertyResult("Set " + WideToUtf8(mtl->GetName().data()) + "." + prop);
         }
 
@@ -445,7 +446,7 @@ std::string NativeHandlers::SetMaterialProperty(const std::string& params, MCPBr
         } catch (const std::exception& error) {
             throw std::runtime_error("Error setting " + prop + ": " + error.what());
         }
-        ip->RedrawViews(t);
+        ScriptHold::Redraw(t);
         return propertyResult(result);
     });
 }
@@ -488,9 +489,9 @@ std::string NativeHandlers::SetMaterialProperties(const std::string& params, MCP
         json notes = json::array();
         for (auto item = properties.begin(); item != properties.end(); ++item) {
             const std::string prop = item.key();
-            // A JSON value goes through the shared parameter codec; a string
-            // stays a MAXScript-style literal.
-            if (!ParamCodec::IsString(item.value())) {
+            // A JSON value or a "#rrggbb" color goes through the shared parameter
+            // codec; another string stays a MAXScript-style literal.
+            if (!ParamCodec::IsString(item.value()) || ParamCodec::IsHexColor(item.value())) {
                 try {
                     ParamCodec::Set(mtl, prop, item.value(), t, &notes);
                     values[prop] = ParamCodec::Get(mtl, prop, t);
@@ -526,7 +527,7 @@ std::string NativeHandlers::SetMaterialProperties(const std::string& params, MCP
         }
 
         mtl->NotifyDependents(FOREVER, PART_ALL, REFMSG_CHANGE);
-        ip->RedrawViews(t);
+        ScriptHold::Redraw(t);
 
         json result = NodeIdentityJson(node);
         result["message"] = "Set " + std::to_string(okList.size()) + " properties on " +
@@ -680,7 +681,7 @@ std::string NativeHandlers::CreateShellMaterial(const std::string& params, MCPBr
         }
 
         shellMaterial->NotifyDependents(FOREVER, PART_ALL, REFMSG_CHANGE);
-        ip->RedrawViews(t);
+        ScriptHold::Redraw(t);
 
         json result = {
             {"workflow", "shell_wrap"},
@@ -1166,7 +1167,7 @@ std::string NativeHandlers::ReplaceMaterial(const std::string& params, MCPBridge
             throw std::runtime_error(StructuredErrorPayload("NOT_FOUND", result.value("error", "")));
 
         if (!preview && result.value("replaced_count", 0) > 0)
-            ip->RedrawViews(ip->GetTime());
+            ScriptHold::Redraw(ip->GetTime());
         return result.dump();
     });
 }
@@ -1234,7 +1235,7 @@ std::string NativeHandlers::BatchReplaceMaterials(const std::string& params, MCP
         }
 
         if (!preview && totalReplaced > 0) {
-            ip->RedrawViews(ip->GetTime());
+            ScriptHold::Redraw(ip->GetTime());
         }
 
         json result;
@@ -1448,7 +1449,7 @@ std::string NativeHandlers::SetSubMaterial(const std::string& params, MCPBridgeG
         }
 
         Interface* ip = GetCOREInterface();
-        ip->RedrawViews(ip->GetTime());
+        ScriptHold::Redraw(ip->GetTime());
 
         // Read back name
         Mtl* assigned = parentMtl->GetSubMtl(subIdx - 1);

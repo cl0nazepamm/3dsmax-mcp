@@ -10,6 +10,8 @@
     "sphere is an Arnold point light with a radius.",
     "hdri is a skydome light with an Arnold image map. Its rotation is not bound yet.",
     "sun is a Sun Positioner in manual mode with a Physical Sun & Sky environment bound to it, placed by elevation and azimuth.",
+    "device is cpu or gpu. denoise switches the denoiser among the renderer's imagers (OIDN, OptiX or Noice), adding OIDN where there is none.",
+    "background_color [r, g, b] is what the camera sees behind the scene; it lights nothing, and background='environment' shows the scene's environment again. It is scene-linear light the camera exposes: 1.0 is 477 cd/m2, so for a color to look as written multiply it by 1.2 * 2^EV100 / 477. The env_adv_* parameters do nothing while env_mode is 0.",
     "samples is Arnold's Camera (AA) samples: each pixel gets its square."
   ],
   "recipes": {
@@ -114,14 +116,65 @@
     }
   },
   "settings": {
-    "samples": {"param": "AA_samples", "min": 1, "max": 100}
+    "samples": {"param": "AA_samples", "min": 1, "max": 100},
+    "device": {"param": "render_device", "values": {"cpu": 0, "gpu": 1}},
+    "denoise": {
+      "param": "enable",
+      "chain": {
+        "from": "imager_0",
+        "link": "input.shader",
+        "with": {"input.connected": true},
+        "classes": [[2121471519, 2704916883], [2121471519, 2722736171], [2121471519, 2621226799]],
+        "add": [2121471519, 2704916883]
+      }
+    },
+    "background": {"param": "env_phys_bgnd_mode", "values": {"environment": 0, "color": 1, "map": 2}, "with": {"env_mode": 0}},
+    "background_color": {"param": "env_phys_bgnd_color", "with": {"env_mode": 0, "env_phys_bgnd_mode": 1}}
   },
+  "textures": {"build": "auto_build_tx", "folder": "auto_tx_path"},
   "quality": {
     "draft": {"samples": 2},
     "preview": {"samples": 4},
     "final": {"samples": 6}
   },
   "enums": [
+    {
+      "super": 3840,
+      "class": [2980329694, 2688902778],
+      "block": 0,
+      "id": 269,
+      "param": "render_device",
+      "values": {"cpu": 0, "gpu": 1},
+      "evidence": "MAXtoA 2027 docs/MaxScript-API/md/mxs_render_settings.md"
+    },
+    {
+      "super": 3840,
+      "class": [2980329694, 2688902778],
+      "block": 0,
+      "id": 108,
+      "param": "env_mode",
+      "values": {"physical": 0, "advanced": 1},
+      "evidence": "MAXtoA 2027 docs/MaxScript-API/md/mxs_render_settings.md; renders on 3ds Max 2027: env_phys_* act in 0, env_adv_* in 1"
+    },
+    {
+      "super": 3840,
+      "class": [2980329694, 2688902778],
+      "block": 0,
+      "id": 109,
+      "param": "env_phys_bgnd_mode",
+      "values": {"environment": 0, "color": 1, "map": 2},
+      "evidence": "renders on 3ds Max 2027 in each mode"
+    },
+    {
+      "super": 3840,
+      "class": [2980329694, 2688902778],
+      "block": 0,
+      "id": 120,
+      "param": "env_adv_bgnd_mode",
+      "values": {"environment": 0, "color": 1, "map": 2},
+      "complete": false,
+      "evidence": "renders on 3ds Max 2027 in modes 0 to 2 with env_mode 1"
+    },
     {
       "super": 48,
       "class": [1728442381, 3390250245],

@@ -1,10 +1,14 @@
 #include "mcp_bridge/native_handlers.h"
+#include "mcp_bridge/poly_topology.h"
+#include "mcp_bridge/script_hold.h"
+#include "mcp_bridge/shared_block.h"
 #include "mcp_bridge/core_bridge.h"
 #include "mcp_bridge/handler_helpers.h"
 
 #include <hold.h>
 #include <iepoly.h>
 #include <mnmesh.h>
+#include <polyobj.h>
 #include <triobj.h>
 
 #include <cstdint>
@@ -208,6 +212,7 @@ struct MeshScriptRequest {
     std::string expected;
     std::string undo;
     std::string finish;
+    json build;
 };
 
 std::string OptionalString(const json& payload, const char* key) {
@@ -228,7 +233,12 @@ MeshScriptRequest ParseRequest(const std::string& params) {
     request.expected = OptionalString(payload, "expected_mesh");
     request.undo = OptionalString(payload, "undo");
     request.finish = OptionalString(payload, "finish");
-    if (request.script.empty())
+    if (const auto build = payload.find("build"); build != payload.end() && !build->is_null()) {
+        if (!build->is_object() || !request.resolve.empty() || request.undo.empty())
+            throw std::runtime_error(StructuredErrorPayload("BAD_PARAM", "build is an object, takes undo and no resolve."));
+        request.build = *build;
+    }
+    if (request.script.empty() && !request.build.is_object())
         throw std::runtime_error(StructuredErrorPayload("BAD_PARAM", "script is required."));
     if (!request.expected.empty() && request.resolve.empty())
         throw std::runtime_error(StructuredErrorPayload("BAD_PARAM", "expected_mesh requires resolve."));
@@ -252,6 +262,169 @@ unsigned long long ParseHandle(const std::string& text, const char* source) {
 INode* RequireNode(unsigned long long handle) {
     INode* node = FindNodeByHandle(handle);
     if (!node) throw std::runtime_error("Node handle is no longer valid");
+    return node;
+}
+
+// ── build ───────────────────────────────────────────────────────
+// An Editable Poly made from arrays in one go; polyop.createVert and
+// createPolygon, one call each per component, take minutes past a few thousand.
+
+constexpr size_t kMaxBuildFaces = 1000000;
+constexpr size_t kMaxBuildVerts = 2000000;
+constexpr size_t kMaxBuildCorners = 4000000;
+
+[[noreturn]] void BadBuild(const std::string& message) {
+    throw std::runtime_error(StructuredErrorPayload("BAD_PARAM", message));
+}
+
+template <typename T, typename List>
+void ReadArray(const SharedBlock& block, const json& arrays, const char* key, size_t limit, const char* what, List& out) {
+    const auto at = arrays.find(key);
+    if (at == arrays.end()) return;
+    const size_t offset = at->at(0).get<size_t>(), count = at->at(1).get<size_t>();
+    if (count > limit) BadBuild(std::string("a mesh takes at most ") + what);
+    if (!block.Read<T>(offset, count, out)) BadBuild(std::string("build.arrays.") + key + " reaches past its memory");
+}
+
+PolyTopology::Polygons ReadPolygons(const json& build) {
+    const SharedBlock block(build.at("memory").get<std::string>());
+    const json& arrays = build.at("arrays");
+    PolyTopology::Polygons p;
+    // Points given face by face come once per corner and are joined below.
+    const size_t points = build.contains("weld") ? kMaxBuildCorners : kMaxBuildVerts;
+    ReadArray<double>(block, arrays, "points", points * 3, "2,000,000 vertices", p.points);
+    ReadArray<int>(block, arrays, "degrees", kMaxBuildFaces, "1,000,000 faces", p.degrees);
+    ReadArray<int>(block, arrays, "corners", kMaxBuildCorners, "4,000,000 face corners", p.corners);
+    ReadArray<double>(block, arrays, "uvs", kMaxBuildCorners * 2, "4,000,000 face corners", p.uvs);
+    ReadArray<int>(block, arrays, "material_ids", kMaxBuildFaces, "1,000,000 faces", p.materials);
+    if (p.uvs.size() == p.points.size() / 3 * 2 && p.uvs.size() != p.corners.size() * 2) {
+        // One per vertex: each corner takes its vertex's.
+        const int base = build.value("base", 0);
+        std::vector<double> each;
+        each.reserve(p.corners.size() * 2);
+        for (const int corner : p.corners) {
+            const size_t v = size_t(corner - base) * 2;
+            each.push_back(v + 1 < p.uvs.size() ? p.uvs[v] : 0.0);
+            each.push_back(v + 1 < p.uvs.size() ? p.uvs[v + 1] : 0.0);
+        }
+        p.uvs.swap(each);
+    }
+    return p;
+}
+
+// build: {name, memory: the shared block with the arrays, arrays: {points | degrees | corners | uvs | material_ids:
+//  [byte offset, count]}, base: number of the first vertex, pivot?: [x, y, z], weld?: distance or true for one that
+//  only absorbs rounding, uv_size?: scene units a box-projected texture covers, smooth?: degrees}.
+// Points are world space doubles, uvs doubles, the rest 32-bit integers.
+INode* BuildPoly(const json& build, json& report) {
+    const std::string name = build.value("name", std::string());
+    if (name.find_first_not_of(" \t") == std::string::npos) BadBuild("name is required");
+    if (!CollectNodesByName(name).empty()) BadBuild("a node named '" + name + "' already exists; choose another name");
+    const float smooth = build.value("smooth", 0.0f);
+    if (!(smooth >= 0.0f && smooth <= 180.0f)) BadBuild("smooth is an angle from 0 to 180 degrees");
+    PolyTopology::Polygons p = ReadPolygons(build);
+    PolyTopology::Report found;
+    try {
+        PolyTopology::Check(p, build.value("base", 0));
+        const auto weld = build.find("weld");
+        if (weld != build.end())
+            PolyTopology::Weld(p, weld->type() == json::value_t::boolean ? PolyTopology::Diagonal(p) * 1e-6 : weld->get<double>(), found);
+        if (p.points.size() / 3 > kMaxBuildVerts) BadBuild("a mesh takes at most 2,000,000 vertices");
+        PolyTopology::Connect(p, weld != build.end(), found);
+    } catch (const std::invalid_argument& e) {
+        BadBuild(e.what());
+    }
+    if (build.contains("uv_size")) PolyTopology::BoxUVs(p, build["uv_size"].get<double>());
+
+    const int vertCount = p.VertCount(), faceCount = p.FaceCount();
+    double origin[3];
+    if (build.contains("pivot")) {
+        for (int k = 0; k < 3; ++k) origin[k] = build["pivot"].at(size_t(k)).get<double>();
+    } else {
+        double lo[3] = {p.points[0], p.points[1], p.points[2]}, hi[3] = {lo[0], lo[1], lo[2]};
+        for (size_t i = 0; i < p.points.size(); ++i) {
+            lo[i % 3] = std::min(lo[i % 3], p.points[i]);
+            hi[i % 3] = std::max(hi[i % 3], p.points[i]);
+        }
+        for (int k = 0; k < 3; ++k) origin[k] = (lo[k] + hi[k]) * 0.5;
+    }
+
+    PolyObject* object = CreateEditablePolyObject();
+    if (!object) throw std::runtime_error("3ds Max could not create an Editable Poly");
+    if (object->ClassID() != EPOLYOBJ_CLASS_ID) {
+        object->DeleteThis();
+        throw std::runtime_error("3ds Max created something other than an Editable Poly");
+    }
+    MNMesh& mesh = object->GetMesh();
+    mesh.setNumVerts(vertCount);
+    for (int i = 0; i < vertCount; ++i) {
+        const double* q = p.points.data() + size_t(i) * 3;
+        mesh.P(i) = Point3(float(q[0] - origin[0]), float(q[1] - origin[1]), float(q[2] - origin[2]));
+    }
+    mesh.setNumFaces(faceCount);
+    size_t at = 0;
+    for (int f = 0; f < faceCount; ++f) {
+        MNFace* face = mesh.F(f);
+        face->MakePoly(p.degrees[size_t(f)], p.corners.data() + at);
+        face->smGroup = 0;
+        face->material = p.materials.empty() ? MtlID(0) : MtlID(std::clamp(p.materials[size_t(f)], 1, 65535) - 1);
+        at += size_t(p.degrees[size_t(f)]);
+    }
+    if (!p.uvs.empty()) {
+        std::vector<float> coords;
+        std::vector<int> mapped;
+        PolyTopology::MapVerts(p, coords, mapped);
+        mesh.SetMapNum(2);
+        mesh.M(0)->SetFlag(MN_DEAD);
+        MNMap* map = mesh.M(1);
+        map->ClearFlag(MN_DEAD);
+        map->setNumVerts(int(coords.size() / 2));
+        for (size_t i = 0; i < coords.size() / 2; ++i) map->v[i] = UVVert(coords[i * 2], coords[i * 2 + 1], 0.0f);
+        map->setNumFaces(faceCount);
+        at = 0;
+        for (int f = 0; f < faceCount; ++f) {
+            map->F(f)->MakePoly(p.degrees[size_t(f)], mapped.data() + at);
+            at += size_t(p.degrees[size_t(f)]);
+        }
+    }
+    mesh.InvalidateTopoCache();
+    mesh.FillInMesh();
+    std::vector<int> polygons;
+    for (int f = 0; f < faceCount; ++f)
+        if (p.degrees[size_t(f)] > 3) polygons.push_back(f);
+#if MAX_VERSION_MAJOR >= 26
+    // One by one these take 6 microseconds a face, all at once a fiftieth of it.
+    if (!polygons.empty()) mesh.RetriangulateFaces(geo::span<const int>(polygons.data(), polygons.size()));
+#else
+    for (const int f : polygons) mesh.RetriangulateFace(f);
+#endif
+    if (smooth > 0.0f) mesh.AutoSmooth(DegToRad(smooth), FALSE, FALSE);
+    mesh.InvalidateGeomCache();
+    if (mesh.FNum() != faceCount || mesh.VNum() != vertCount) {
+        object->DeleteThis();
+        throw std::runtime_error("3ds Max changed the mesh while building it; nothing was created");
+    }
+
+    Interface* ip = GetCOREInterface();
+    INode* node = ip->CreateObjectNode(object);
+    if (!node) throw std::runtime_error("3ds Max could not create a node for the mesh");
+    node->SetName(Utf8ToWide(name).c_str());
+    Matrix3 tm;
+    tm.IdentityMatrix();
+    tm.SetTrans(Point3(float(origin[0]), float(origin[1]), float(origin[2])));
+    SuspendAnimate();
+    AnimateOff();
+    node->SetNodeTM(ip->GetTime(), tm);
+    ResumeAnimate();
+
+    report = {{"vertices", vertCount}, {"edges", mesh.ENum()}, {"faces", faceCount}};
+    const std::pair<const char*, int> notes[] = {
+        {"open_edges", found.openEdges}, {"flipped_faces", found.flipped}, {"inward_parts", found.inward},
+        {"loose_vertices", found.loose}, {"welded_vertices", found.welded}, {"dropped_faces", found.dropped}};
+    for (const auto& [key, count] : notes)
+        if (count) report[key] = count;
+    // Points given face by face all come several times; how many says nothing.
+    if (build.contains("weld") && build["weld"].type() == json::value_t::boolean) report.erase("welded_vertices");
     return node;
 }
 
@@ -298,9 +471,12 @@ private:
 //   script         returns "<handle>\n<output>": the node it read or edited.
 //   finish         UI follow-up with obj bound to that node, run after the hold
 //                  is accepted; its errors are ignored because the edit has
-//                  already committed.
-// Returns {handle, output, mesh_token, token_before?}; mesh_token is the
-// script's node after the script.
+//                  already committed. The viewports are repainted after it.
+//   build          makes the node from arrays first (BuildPoly), in the same
+//                  hold. The script is then optional, has it as obj and its
+//                  Editable Poly as mesh, and returns only the output.
+// Returns {handle, output, mesh_token, token_before?, built?}; mesh_token is the
+// script's node after the script, built the counts and what BuildPoly put right.
 std::string NativeHandlers::MeshScript(const std::string& params, MCPBridgeGUP* gup) {
     return gup->GetExecutor().ExecuteSync([&params]() -> std::string {
         const MeshScriptRequest request = ParseRequest(params);
@@ -318,7 +494,16 @@ std::string NativeHandlers::MeshScript(const std::string& params, MCPBridgeGUP* 
         }
 
         MeshHold hold(request.undo);
-        const std::string output = RunMAXScriptChecked(request.script);
+        std::string output;
+        if (request.build.is_object()) {
+            const std::string handle = std::to_string(NodeHandle(BuildPoly(request.build, result["built"])));
+            output = handle + "\n";
+            if (!request.script.empty())
+                output += RunMAXScriptChecked("(\nlocal obj = getAnimByHandle " + handle + "\nlocal mesh = obj.baseobject\n" +
+                                              request.script + "\n)");
+        } else {
+            output = RunMAXScriptChecked(request.script);
+        }
         const size_t lineEnd = output.find('\n');
         std::string firstLine = output.substr(0, lineEnd);
         if (!firstLine.empty() && firstLine.back() == '\r') firstLine.pop_back();
@@ -338,6 +523,7 @@ std::string NativeHandlers::MeshScript(const std::string& params, MCPBridgeGUP* 
                 "(\nlocal obj = getAnimByHandle " + std::to_string(handle) + "\n" + request.finish + "\n)";
             try { RunMAXScript(finish); } catch (...) {}
         }
+        if (!request.undo.empty()) ScriptHold::Redraw();
         return result.dump();
     });
 }

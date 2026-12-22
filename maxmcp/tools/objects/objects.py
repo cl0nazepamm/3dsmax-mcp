@@ -203,7 +203,7 @@ _TYPE_DEFAULTS = {
     "sphere":   "radius:25",
     "cylinder": "radius:10 height:25",
     "cone":     "radius1:15 radius2:0 height:25",
-    "torus":    "radius:20 radius2:5",
+    "torus":    "radius1:20 radius2:5",
     "plane":    "length:50 width:50",
     "teapot":   "radius:15",
     "tube":     "radius1:15 radius2:10 height:25",

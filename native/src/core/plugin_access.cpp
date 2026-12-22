@@ -1,4 +1,5 @@
 #include "mcp_bridge/plugin_access.h"
+#include "mcp_bridge/script_hold.h"
 #include "mcp_bridge/node_ref.h"
 #include "mcp_bridge/core_bridge.h"
 #include <hold.h>
@@ -76,7 +77,13 @@ ClassDesc* FindClass(const json& p) {
             found=list[i].FullCD();
         }
     }
-    if (!found) Fail("PLUGIN_MISSING", "Class not found: " + name);
+    if (!found) {  // MAXScript's own name for it (Bitmaptexture is the class Bitmap)
+        std::vector<SClass_ID> supers;
+        if (p.contains("superclass_id")) supers.push_back((SClass_ID)p["superclass_id"].get<uint64_t>());
+        found = ScriptClassDesc(p.value("class_name", ""), supers);
+        if (!found) found = ScriptClassDesc(p.value("class_name", ""), supers, true);
+    }
+    if (!found) Fail("PLUGIN_MISSING", "Class not found: " + p.value("class_name", ""));
     return found;
 }
 json Identity(ClassDesc* cd) {
@@ -805,7 +812,7 @@ json Apply(const json& p) {
         McpHost::DialogWatch::ThrowIfDismissed();
         theHold.Accept(_M("MCP Plugin Edit")); committed=true;
         McpHost::SceneJournal::AppendSynthetic("plugin_patch",{{"created",resources.size()},{"properties",proofs.size()}});
-        ip->RedrawViews(t);
+        ScriptHold::Redraw(t);
         return result;
     } catch(...) {
         if(committed) Fail("POST_COMMIT_FAILED","Changes committed, but response finalization failed. Inspect before retrying.");

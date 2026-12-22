@@ -61,6 +61,11 @@ public:
     // when it next idles. Set before work arrives.
     static void SetAfterWork(void (*hook)()) { s_after_work_.store(hook, std::memory_order_release); }
 
+    // Whether 3ds Max is in the middle of something no request may run inside: a
+    // render its user started pumps messages, and with them our requests. The
+    // queue waits while this says so. Asked on the main thread only.
+    static void SetHold(bool (*under_way)()) { s_hold_.store(under_way, std::memory_order_release); }
+
     // True on the thread that called Initialize() (Max's main thread), where
     // ExecuteSync runs work inline.
     bool IsOwnThread() const {
@@ -121,6 +126,7 @@ public:
         long long running_ms = -1;
         long long heartbeat_age_ms = -1;   // -1: heartbeat unavailable (timer not created)
         bool executor_window_hung = false; // IsHungAppWindow on the hidden window
+        bool held = false;                 // see SetHold; as of the last heartbeat or request
         unsigned long long completed = 0;
     };
     Health GetHealth() const;
@@ -157,6 +163,11 @@ public:
 private:
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     static void RunWorkItem(const std::shared_ptr<WorkItem>& item);
+    // Run what is queued, until 3ds Max's own window is due a turn (see s_queue_).
+    static void RunQueue(HWND hwnd);
+    static void EndTurn(HWND hwnd);
+    static bool Held();
+    static bool UserIsWorking();
     // Health bookkeeping: remember a posted item / which item is running.
     static void TrackPending(const std::shared_ptr<WorkItem>& item);
     static void SetRunning(const WorkItem* item);
@@ -211,10 +222,29 @@ private:
     // item, interleaving theHold transactions on the global undo system —
     // observed as 0xC0000005 under concurrent mutating requests, followed by
     // persistent scene-state corruption. Items arriving while one is running
-    // are deferred and drained after it completes. Main-thread-only state.
+    // wait in s_queue_ until it completes. Main-thread-only state.
     static bool s_executing_;
-    static std::deque<std::shared_ptr<WorkItem>> s_deferred_;
+
+    // Turns between the requests and 3ds Max's own window. Windows hands out
+    // posted messages before input, paints and timers, so requests that follow
+    // each other closely (several agents, a script of many calls) would leave
+    // Max no moment to draw or to answer its user. After kStretchMs of requests
+    // the rest of the queue waits for a WM_TIMER, which comes only once nothing
+    // else is left to do. A user who is working in Max keeps the turn for as
+    // long as the requests just had, up to kLongestTurnMs. Where a stream of
+    // paints starves the timer, the heartbeat ends the turn. Main-thread-only.
+    static constexpr UINT_PTR kTurnTimer = 1;
+    static constexpr UINT kTurnPollMs = 10;
+    static constexpr UINT kHeldPollMs = 100;
+    static constexpr long long kStretchMs = 50;
+    static constexpr long long kLongestTurnMs = 1000;
+    static constexpr DWORD kUserIdleMs = 250;
+    static std::deque<std::shared_ptr<WorkItem>> s_queue_;
+    static std::chrono::steady_clock::duration s_stretch_;  // requests' time since the last turn
+    static long long s_turn_since_ms_;                      // SteadyNowMs(); 0 = not Max's turn
     static std::atomic<void (*)()> s_after_work_;
+    static std::atomic<bool (*)()> s_hold_;
+    static std::atomic<bool> s_held_;
 
     // Per-process random secret. Sent in wParam alongside every
     // WM_MCP_EXECUTE so other processes can't start queued requests — same-user

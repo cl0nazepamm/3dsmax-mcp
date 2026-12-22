@@ -51,12 +51,17 @@ void WriteSignalFile(const std::string& path, const json& doc) {
     MoveFileExW(wtmp.c_str(), wdst.c_str(), MOVEFILE_REPLACE_EXISTING);
 }
 
-// NOTIFY_POST_RENDERFRAME — fires once per completed frame.
+// Between NOTIFY_PRE_RENDER and NOTIFY_POST_RENDER, whoever started the render.
+// Live previews send neither, though IsRenderActive() is true for some of them.
+std::atomic<bool> g_rendering{false};
+
 void OnPreRender(void*, NotifyInfo*) {
+    g_rendering = true;
     std::lock_guard<std::mutex> lk(g_job.mtx);
     if(g_job.active) g_job.started=true;
 }
 
+// NOTIFY_POST_RENDERFRAME — fires once per completed frame.
 void OnPostRenderFrame(void* /*param*/, NotifyInfo* /*info*/) {
     std::lock_guard<std::mutex> lk(g_job.mtx);
     if (g_job.active) g_job.frames_done++;
@@ -64,6 +69,7 @@ void OnPostRenderFrame(void* /*param*/, NotifyInfo* /*info*/) {
 
 // NOTIFY_POST_RENDER — fires once when the whole render job finishes.
 void OnPostRender(void* /*param*/, NotifyInfo* /*info*/) {
+    g_rendering = false;
     std::string path;
     json doc;
     {
@@ -107,6 +113,11 @@ void RenderHost::UnregisterNotifications() {
 }
 
 // ── Job access for the core's render_start / render_cancel ─────────────────
+bool RenderHost::Rendering() {
+    if (g_rendering && !GetCOREInterface8()->IsRenderActive()) g_rendering = false;  // its end was never told
+    return g_rendering;
+}
+
 bool RenderHost::ActiveJob(std::string& jobId) {
     std::lock_guard<std::mutex> lk(g_job.mtx);
     if (g_job.active) jobId = g_job.job_id;

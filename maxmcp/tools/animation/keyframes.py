@@ -48,7 +48,12 @@ def keyframe_tracks(
     max_results: int = 50,
     include_samples: bool = False,
 ) -> str:
-    """Deterministic native animation edits. Actions: timeline; list/set; delete_keys/move_keys/scale_keys; resample or bake; normalize_tangents/style; match/loop; ort. Key-time edits use time/times or from_time/to_time. bake replaces keys in its sample window by default; resample preserves them unless replace_keys is true."""
+    """Deterministic native animation edits. Actions: timeline; list/set; delete_keys/move_keys/scale_keys; resample or bake; normalize_tangents/style; match/loop; ort. Key-time edits use time/times or from_time/to_time. bake replaces keys in its sample window by default; resample preserves them unless replace_keys is true.
+
+    tracks: all, position/pos, rotation/rot, scale/scl or transform/tm. A parent track often shows no keys because
+    they are on its Bezier Float sub-controllers. bake and resample skip list, constraint, expression, script and
+    motion-capture controllers. For parented rigs use loop, or match with order="hierarchy".
+    """
     if not client.native_available:
         return _json.dumps({"error": "Native bridge is required for keyframe_tracks."})
 

@@ -7,8 +7,6 @@
 #include "mx_common.h"
 #include "mx_collection.h"
 
-// A layer, or its name (FindLayer).
-MX_ARG_TYPE(LayerArg, "_mx.Layer | str")
 // A named selection set, or its name.
 MX_ARG_TYPE(SelectionSetArg, "_mx.SelectionSet | str")
 
@@ -140,6 +138,18 @@ static LayerRef NewLayer(const std::string& name) {
     return WrapLayer(layer);
 }
 
+// Putting a node on a layer by a name no layer has makes the layer: one call
+// does what a script means. Looking one up (layers['Walls']) still fails.
+void SetNodeLayer(const Node& n, nb::handle layer) {
+    INode* node = Resolve(n);
+    if (nb::isinstance<nb::str>(layer)) {
+        const std::string name = nb::cast<std::string>(layer);
+        ILayer* existing = LayerByName(name);
+        return MoveToLayer(existing ? existing : ResolveLayer(NewLayer(name)), {node});
+    }
+    MoveToLayer(FindLayer(layer), {node});
+}
+
 static void RenameLayer(const LayerRef& r, const std::string& name) {
     ILayer* layer = ResolveLayer(r);
     const std::string old = LayerName(layer);
@@ -157,13 +167,7 @@ static AsColor LayerColor(const LayerRef& r) {
 }
 
 static void SetLayerColor(const LayerRef& r, ColorArg color) {
-    const nb::handle value = color.value;
-    ILayer* layer = ResolveLayer(r);
-    const std::vector<float> rgb = Floats(value, 3, 3, "color");
-    if (std::any_of(rgb.begin(), rgb.end(), [](float x) { return x < 0.0f || x > 1.0f; }))
-        throw BadParam("color takes 0-1 floats (divide 0-255 values by 255), got " + ReprOf(value));
-    auto byte = [](float x) { return (BYTE)std::lround(x * 255.0f); };
-    layer->SetWireColor(RGB(byte(rgb[0]), byte(rgb[1]), byte(rgb[2])));
+    ResolveLayer(r)->SetWireColor(ToWireColor(color.value, "color"));
 }
 
 static std::optional<LayerRef> LayerParent(const LayerRef& r) {
@@ -324,8 +328,9 @@ static void BindLayers(nb::module_& m) {
 
     AddProperty<Node>("layer",
         [](const Node& n) { return WrapLayer(NodeLayer(Resolve(n))); },
-        [](const Node& n, nb::handle layer) { MoveToLayer(FindLayer(layer), {Resolve(n)}); },
-        "The node's layer; assign a Layer or a layer name to move it: node.layer = 'Walls'.");
+        [](const Node& n, LayerArg layer) { SetNodeLayer(n, layer); },
+        "The node's layer; assign a Layer or a layer name to move it there: node.layer = 'Walls' makes the layer "
+        "when there is none of that name.");
 }
 
 // ── Groups ───────────────────────────────────────────────────────

@@ -24,6 +24,11 @@ from ._runtime import MaxToolError, call
 NODE_MEMBERS = ("handle", "name", "exists", "class_name", "pos", "bbox", "hidden", "delete")
 
 
+def _fixed(self: Any, name: Any, value: Any) -> None:
+    raise AttributeError(f"{type(self).__name__} does not change in place, and the node it came from would not see it. "
+                         "Assign a whole one: node.pos = (x, y, 5), or node.pos += (0, 0, 5) to move by an offset.")
+
+
 class Point3(tuple):
     """A point or vector (x, y, z): a tuple with names; + and - per component, * and / by a number."""
 
@@ -37,6 +42,8 @@ class Point3(tuple):
     x = property(lambda self: self[0], doc="The x component.")
     y = property(lambda self: self[1], doc="The y component.")
     z = property(lambda self: self[2], doc="The z component.")
+    __setattr__ = _fixed
+    __setitem__ = _fixed
 
     def __add__(self, other: Sequence[float]) -> "Point3":  # type: ignore[override]
         ox, oy, oz = other
@@ -79,6 +86,7 @@ class Box(tuple):
     max = property(lambda self: self[1], doc="The corner with the largest x, y and z.")
     center = property(lambda self: (self[0] + self[1]) / 2, doc="The middle of the box.")
     size = property(lambda self: self[1] - self[0], doc="Its extent along x, y and z.")
+    __setattr__ = _fixed
 
     def __repr__(self) -> str:
         return f"Box({self[0]!r}, {self[1]!r})"

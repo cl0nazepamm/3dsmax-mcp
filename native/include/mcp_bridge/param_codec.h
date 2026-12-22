@@ -11,8 +11,9 @@
 //      properties MAXScript adds on top).
 //
 // Values follow MAXScript units: distances in scene units, angles in degrees,
-// percentages 0-100, frames for times, colors as 0-1 floats [r, g, b(, a)] or
-// "#rrggbb". Integer parameters with named choices take the choice's name.
+// TYPE_PCNT_FRAC 0-100, frames for times, colors as 0-1 floats [r, g, b(, a)] or
+// "#rrggbb". A TYPE_FLOAT is as stored, also where the UI shows a percentage;
+// its description then says so ("units"). Integer parameters with named choices take the choice's name.
 // Maps, materials and other references take null, {"handle": n} for an
 // existing one, or {"class": "...", "name": "...", "params": {...}} for a new
 // one built in place. Transforms are {"position", "rotation" (degrees), "scale"},
@@ -21,6 +22,7 @@
 #pragma once
 
 #include "mcp_bridge/handler_helpers.h"
+#include "mcp_bridge/scene_color.h"
 
 #include <control.h>
 #include <decomp.h>
@@ -33,9 +35,13 @@
 
 #include <array>
 #include <cctype>
+#include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <map>
+#include <set>
 
 namespace ParamCodec {
 
@@ -63,6 +69,14 @@ struct Error : std::runtime_error {
 inline bool IsArray(const json& v) { return (v.is_array)(); }
 inline bool IsString(const json& v) { return (v.is_string)(); }
 inline bool IsNumber(const json& v) { return (v.is_number)(); }
+
+// "#rrggbb" or "#rrggbbaa": a color, where a tool otherwise reads a string as a MAXScript literal.
+inline bool IsHexColor(const json& v) {
+    if (!IsString(v)) return false;
+    const std::string text = v.get<std::string>();
+    return (text.size() == 7 || text.size() == 9) && text[0] == '#' &&
+        text.find_first_not_of("0123456789abcdefABCDEF", 1) == std::string::npos;
+}
 
 // ── Names ────────────────────────────────────────────────────────
 
@@ -185,6 +199,22 @@ inline std::optional<Ref> FindPB2(Animatable* owner, const std::string& name) {
     return std::nullopt;
 }
 
+// The one parameter whose name reads the same without underscores, spaces and
+// case: outer_amount is outerAmount, base_color_map is baseColorMap. Tried only
+// when nothing has the name as written; two that fit are no match.
+inline std::optional<Ref> FindLoose(Animatable* owner, const std::string& name) {
+    const std::string wanted = Folded(name);
+    std::optional<Ref> found;
+    int hits = 0;
+    if (wanted.empty()) return found;
+    ForEach(owner, [&](IParamBlock2* block, const ParamDef& def) {
+        const MCHAR* alias = block->FindParamAlias(def.ID, -1);
+        if (Folded(WideToUtf8(def.int_name)) != wanted && !(alias && Folded(WideToUtf8(alias)) == wanted)) return;
+        if (++hits == 1) found = Ref{block, &def};
+    });
+    return hits == 1 ? found : std::nullopt;
+}
+
 inline const char* TypeName(int type) {
     switch (BaseType(type)) {
     case TYPE_FLOAT: return "float";
@@ -260,6 +290,7 @@ inline const std::vector<ProviderDomain>& ProviderDomains() {
     static const char* const vrayLights = "Chaos VRay-VRayLightLister.mcr";
     static const char* const vrayBitmap =
         "V-Ray 7 update 3 VRayBitmap Qt combo item data (mapping, transfer function and RGB primaries)";
+    static const char* const arnold = "MAXtoA 2027 MAXScript reference (mxs_render_settings.md) and renders in each mode";
     static const char* const coronaLight =
         "Chaos coronaConverter.ms shipped with Corona 15 (units L3354, colorMode L3379, shape L3410-3546)";
     static const std::vector<ProviderDomain> domains = {
@@ -288,8 +319,44 @@ inline const std::vector<ProviderDomain>& ProviderDomains() {
          "Chaos coronaConverter.ms shipped with Corona 15 (L3744-3746: colorMode 0 = direct colour; PB2 default 2 = realistic)"},
         {TEXMAP_CLASS_ID, 2881116036u, 1699234372u, 0, 102, "enviroMapping", {{"spherical", 0}, {"screen", 1}}, false,
          "Chaos coronaConverter.ms shipped with Corona 15 (L45-46: CORONA_BITMAP_MAPPING_SPHERICAL=0, SCREEN=1)"},
+        {RENDERER_CLASS_ID, 2980329694u, 2688902778u, 0, 269, "render_device", {{"cpu", 0}, {"gpu", 1}}, true, arnold},
+        {RENDERER_CLASS_ID, 2980329694u, 2688902778u, 0, 108, "env_mode", {{"physical", 0}, {"advanced", 1}}, true, arnold},
+        {RENDERER_CLASS_ID, 2980329694u, 2688902778u, 0, 109, "env_phys_bgnd_mode",
+         {{"environment", 0}, {"color", 1}, {"map", 2}}, true, arnold},
+        {RENDERER_CLASS_ID, 2980329694u, 2688902778u, 0, 120, "env_adv_bgnd_mode",
+         {{"environment", 0}, {"color", 1}, {"map", 2}}, false, arnold},
+        {LIGHT_CLASS_ID, 1728442381u, 3390250245u, 0, 18, "shapeType",
+         {{"point", 0}, {"spot", 2}, {"quad", 3}, {"disc", 4}, {"cylinder", 5}, {"skydome", 6}, {"photometric", 7}, {"mesh", 8}},
+         false, "MAXtoA 2027 scripts: PhotometricToArnold.ms, VrayLight_To_ArnoldLight.ms, arnoldlight_*manip.ms"},
     };
     return domains;
+}
+
+// Arnold's own names for the integers of its shaders, by node.parameter.
+inline const std::vector<const char*>* ArnoldNames(const std::string& parameter) {
+    static const std::vector<std::pair<std::vector<const char*>, std::vector<const char*>>> lists = {
+#include "mcp_bridge/arnold_enums.inc"
+    };
+    static const std::map<std::string, const std::vector<const char*>*> index = [] {
+        std::map<std::string, const std::vector<const char*>*> out;
+        for (const auto& [names, users] : lists)
+            for (const char* user : users) out[user] = &names;
+        return out;
+    }();
+    const auto found = index.find(parameter);
+    return found == index.end() ? nullptr : found->second;
+}
+
+inline std::optional<Choices> ArnoldChoices(ClassDesc* cd, const ParamDef& def, const std::string& name) {
+    const std::string cls = Lower(HandlerHelpers::MaxScriptClassName(cd));
+    if (cls.rfind("ai_", 0) != 0) return std::nullopt;
+    const auto* names = ArnoldNames(cls.substr(3) + "." + Lower(name));
+    // Another version of Arnold may have more or fewer: its range tells.
+    if (!names || def.range_low.i != 0 || def.range_high.i != (int)names->size() - 1) return std::nullopt;
+    Choices out;
+    for (size_t i = 0; i < names->size(); ++i) out.items.push_back({(*names)[i], (int)i});
+    out.source = "Arnold";
+    return out;
 }
 
 inline const ProviderDomain* FindProviderDomain(SClass_ID sid, const Class_ID& cls, int block, int param, const std::string& name) {
@@ -441,6 +508,7 @@ inline std::optional<Choices> ChoicesOf(ClassDesc* cd, ParamBlockDesc2* desc, co
             out.evidence = d->evidence;
             return out;
         }
+        if (auto names = ArnoldChoices(cd, def, name)) return names;
     }
     if (auto radio = RadioChoices(desc, def)) return radio;
     return ListChoices(desc, def);
@@ -754,8 +822,10 @@ inline Value* ToMxs(const json& value, Value* current, const std::string& what) 
         if (currentColor && !text.empty() && text[0] == '#') {
             unsigned r = 0, g = 0, b = 0, a = 255;
             const int n = std::sscanf(text.c_str() + 1, "%02x%02x%02x%02x", &r, &g, &b, &a);
-            if ((n == 3 && text.size() == 7) || (n == 4 && text.size() == 9))
-                return new ColorValue(r / 255.0f, g / 255.0f, b / 255.0f, a / 255.0f);
+            if ((n == 3 && text.size() == 7) || (n == 4 && text.size() == 9)) {
+                const auto c = SceneColor::FromScreen(r / 255.0f, g / 255.0f, b / 255.0f);
+                return new ColorValue(c[0], c[1], c[2], a / 255.0f);
+            }
             Fail(what + " expects a color as [r, g, b] (0-1) or \"#rrggbb\", got " + value.dump());
         }
         if ((current && is_name(current)) || (text.size() > 1 && text[0] == '#'))
@@ -899,15 +969,7 @@ inline std::vector<std::string> AllNames(Animatable* owner) {
 // plugins register under a different name in the class directory. `supers`
 // empty takes any superclass.
 inline ClassDesc* ScriptClass(const std::string& name, const std::vector<SClass_ID>& supers) {
-    HandlerHelpers::RequireMaxScriptThread();
-    ScopedMaxScriptEvaluationContext context;
-    Value* value = globals->get(Name::intern(Utf8ToWide(name).c_str()));
-    while (value && (is_globalthunk(value) || is_constglobalthunk(value))) value = static_cast<GlobalThunk*>(value)->cell;
-    if (!value || !is_maxclass(value)) return nullptr;
-    auto* cls = static_cast<MAXClass*>(value);
-    if (!supers.empty() && std::find(supers.begin(), supers.end(), cls->sclass_id) == supers.end()) return nullptr;
-    ClassDesc* cd = cls->cd ? cls->cd : GetCOREInterface()->GetDllDir().ClassDir().FindClass(cls->sclass_id, cls->class_id);
-    return cd && cd->SuperClassID() == cls->sclass_id ? cd : nullptr;
+    return HandlerHelpers::ScriptClassDesc(name, supers);
 }
 
 inline ClassDesc* ClassFor(const std::string& name, std::initializer_list<SClass_ID> supers, const std::string& what) {
@@ -973,12 +1035,16 @@ inline INode* NodeOf(const json& value, const std::string& what) {
     return node;
 }
 
+// Numbers as they are given (scene-linear); "#rrggbb" is a screen color and is converted.
 inline std::array<float, 4> ColorOf(const json& value, const std::string& what) {
     if (IsString(value)) {
         const std::string text = value.get<std::string>();
         unsigned r = 0, g = 0, b = 0, a = 255;
         const int n = text.size() > 1 && text[0] == '#' ? std::sscanf(text.c_str() + 1, "%02x%02x%02x%02x", &r, &g, &b, &a) : 0;
-        if ((n == 3 && text.size() == 7) || (n == 4 && text.size() == 9)) return {r / 255.0f, g / 255.0f, b / 255.0f, a / 255.0f};
+        if ((n == 3 && text.size() == 7) || (n == 4 && text.size() == 9)) {
+            const auto c = SceneColor::FromScreen(r / 255.0f, g / 255.0f, b / 255.0f);
+            return {c[0], c[1], c[2], a / 255.0f};
+        }
         Fail(what + " expects a color as [r, g, b] (0-1 floats) or \"#rrggbb\", got " + value.dump());
     }
     const auto c = Numbers(value, 3, 4, what + " (a color: [r, g, b] 0-1 floats, or \"#rrggbb\")");
@@ -1108,11 +1174,59 @@ inline void SetPB2(Animatable* owner, const Ref& ref, const json& value, TimeVal
     for (size_t i = 0; i < value.size(); ++i) SetOne(owner, ref, value[i], t, (int)i, what + "[" + std::to_string(i) + "]", warnings);
 }
 
+// Arnold keeps the map of base_color in a parameter of its own, base_color.shader: a map given for the color goes there.
+inline std::optional<Ref> MapSlot(Animatable* owner, const Ref& ref) {
+    const int type = BaseType(ref.def->type);
+    if (type == TYPE_TEXMAP || type == TYPE_MTL || type == TYPE_REFTARG || type == TYPE_INODE) return std::nullopt;
+    const std::wstring name = std::wstring(ref.def->int_name) + L".shader";
+    std::optional<Ref> found;
+    ForEach(owner, [&](IParamBlock2* block, const ParamDef& def) {
+        if (!found && block == ref.block && BaseType(def.type) == TYPE_TEXMAP && _wcsicmp(def.int_name, name.c_str()) == 0)
+            found = Ref{block, &def};
+    });
+    return found;
+}
+
+// A map slot counts only while its switch, base_color.connected, is on.
+inline void ConnectMapSlot(Animatable* owner, const Ref& ref, TimeValue t) {
+    const std::wstring name = std::wstring(ref.def->int_name) + L".connected";
+    ForEach(owner, [&](IParamBlock2* block, const ParamDef& def) {
+        if (block == ref.block && BaseType(def.type) == TYPE_BOOL && _wcsicmp(def.int_name, name.c_str()) == 0)
+            block->SetValue(def.ID, t, 1);
+    });
+}
+
+// 0.1 for the 0.10000000149011612 a 32-bit 0.1 reads as.
+inline json Tidy(json v) {
+    if (v.is_number_float()) {
+        const double x = v.get<double>();
+        const float f = (float)x;
+        // A value converted on the way (degrees) is no float exactly, but was one before it.
+        if (!std::isfinite(f) || std::fabs(x - f) > 1e-7 * std::fabs(x)) return v;
+        char text[32];
+        const auto end = std::to_chars(text, text + sizeof text, f).ptr;
+        double tidy = x;
+        std::from_chars(text, end, tidy);
+        return tidy;
+    }
+    if (v.is_object() || IsArray(v))
+        for (json& item : v) item = Tidy(std::move(item));
+    return v;
+}
+
 // One parameter by name; Error with the owner's parameter names when there is none.
 inline void Set(Animatable* owner, const std::string& name, const json& value, TimeValue t, json* warnings = nullptr) {
-    if (auto ref = FindPB2(owner, name)) return SetPB2(owner, *ref, value, t, warnings);
+    if (auto ref = FindPB2(owner, name)) {
+        if (value.is_object())
+            if (auto slot = MapSlot(owner, *ref)) {
+                SetPB2(owner, *slot, value, t, warnings);
+                return ConnectMapSlot(owner, *ref, t);
+            }
+        return SetPB2(owner, *ref, value, t, warnings);
+    }
     if (Control* c = FindSubControl(owner, name)) return SubControlSet(c, value, t, name);
     if (MxsSet(owner, name, value, t)) return;
+    if (auto ref = FindLoose(owner, name)) return SetPB2(owner, *ref, value, t, warnings);
     FailUnknown(owner, name);
 }
 
@@ -1120,6 +1234,7 @@ inline json Get(Animatable* owner, const std::string& name, TimeValue t) {
     if (auto ref = FindPB2(owner, name)) return GetPB2(*ref, t);
     if (Control* c = FindSubControl(owner, name)) return SubControlGet(c, t);
     if (auto value = MxsGet(owner, name, t)) return *value;
+    if (auto ref = FindLoose(owner, name)) return GetPB2(*ref, t);
     FailUnknown(owner, name);
 }
 
@@ -1129,13 +1244,19 @@ inline void Apply(Animatable* owner, const json& params, TimeValue t, json* read
     if (!params.is_object()) Fail("params must be an object of {name: value}, got " + params.dump());
     std::vector<std::string> unknown;
     for (auto it = params.begin(); it != params.end(); ++it)
-        if (!FindPB2(owner, it.key()) && !FindSubControl(owner, it.key()) && !MxsGet(owner, it.key(), t)) unknown.push_back(it.key());
+        if (!FindPB2(owner, it.key()) && !FindSubControl(owner, it.key()) && !MxsGet(owner, it.key(), t) &&
+            !FindLoose(owner, it.key()))
+            unknown.push_back(it.key());
     if (!unknown.empty()) FailUnknown(owner, unknown.front());
     for (auto it = params.begin(); it != params.end(); ++it) Set(owner, it.key(), it.value(), t, warnings);
     if (auto* ref = AsRefTarget(owner)) ref->NotifyDependents(FOREVER, PART_ALL, REFMSG_CHANGE);
     if (readback) {
         if (!readback->is_object()) *readback = json::object();
-        for (auto it = params.begin(); it != params.end(); ++it) (*readback)[it.key()] = Get(owner, it.key(), t);
+        for (auto it = params.begin(); it != params.end(); ++it) {
+            const auto ref = it.value().is_object() ? FindPB2(owner, it.key()) : std::nullopt;
+            const auto slot = ref ? MapSlot(owner, *ref) : std::nullopt;
+            (*readback)[it.key()] = Tidy(slot ? GetPB2(*slot, t) : Get(owner, it.key(), t));
+        }
     }
 }
 
@@ -1159,7 +1280,8 @@ inline json DefaultJson(int type, const PB2Value& v) {
 inline json DescribeDef(ClassDesc* cd, ParamBlockDesc2* desc, const ParamDef& def, IParamBlock2* block, TimeValue t) {
     const int type = BaseType(def.type);
     const std::string name = block ? Name(block, def) : WideToUtf8(def.int_name);
-    json entry = {{"name", name}, {"type", TypeName(type)}, {"source", "paramblock2"}};
+    json entry = {{"name", name}, {"type", TypeName(type)}};
+    if (type == TYPE_FLOAT && def.dim == stdPercentDim) entry["units"] = "1 = 100%";
     if (def.type & TYPE_TAB) entry["list"] = true;
     if (desc && def.local_name) {
         const MCHAR* label = desc->GetString(def.local_name);
@@ -1171,8 +1293,12 @@ inline json DescribeDef(ClassDesc* cd, ParamBlockDesc2* desc, const ParamDef& de
         if (!d.is_null()) entry["default"] = d;
     }
     if (def.flags & P_HAS_RANGE) {
-        if (FloatKind(type)) entry["range"] = json::array({def.range_low.f * Scale(type), def.range_high.f * Scale(type)});
-        else if (IntKind(type)) entry["range"] = json::array({def.range_low.i, def.range_high.i});
+        // Past 1e29 a bound is there for the sake of it.
+        const auto bound = [&](float x) { return std::fabs(x) > 1e29f ? json(nullptr) : json(x * Scale(type)); };
+        if (FloatKind(type)) {
+            const json low = bound(def.range_low.f), high = bound(def.range_high.f);
+            if (!low.is_null() || !high.is_null()) entry["range"] = json::array({low, high});
+        } else if (IntKind(type)) entry["range"] = json::array({def.range_low.i, def.range_high.i});
     }
     if (auto choices = ChoicesOf(cd, desc, def, name)) {
         entry["choices"] = ChoicesJson(*choices);
@@ -1214,6 +1340,31 @@ inline const char* ValueType(const json& v) {
     return "value";
 }
 
+// Arnold declares three parameters for each of its inputs: base_color, base_color.connected and base_color.shader, the
+// map. They read as one, with the map's name and, when there is one, the map.
+inline void FoldMapSlots(json& entries) {
+    std::map<std::string, size_t> at;
+    for (size_t i = 0; i < entries.size(); ++i) at[Lower(entries[i]["name"].get<std::string>())] = i;
+    std::set<size_t> folded;
+    for (const auto& [name, index] : at) {
+        const auto shader = at.find(name + ".shader"), connected = at.find(name + ".connected");
+        if (shader == at.end() || connected == at.end()) continue;
+        json& entry = entries[index];
+        entry["map"] = entry["name"].get<std::string>() + "_shader";
+        const json& holds = entries[shader->second];
+        if (holds.contains("value") && !holds["value"].is_null()) {
+            entry["mapped"] = holds["value"];
+            if (entries[connected->second].value("value", true) == false) entry["map_off"] = true;
+        }
+        folded.insert({shader->second, connected->second});
+    }
+    if (folded.empty()) return;
+    json kept = json::array();
+    for (size_t i = 0; i < entries.size(); ++i)
+        if (!folded.count(i)) kept.push_back(std::move(entries[i]));
+    entries = std::move(kept);
+}
+
 struct DescribeOptions {
     std::string query;    // only names (or labels) containing this text
     size_t offset = 0;
@@ -1224,7 +1375,19 @@ inline bool Wanted(const DescribeOptions& o, const json& entry) {
     if (o.query.empty()) return true;
     const std::string q = Folded(o.query);
     if (Folded(entry["name"].get<std::string>()).find(q) != std::string::npos) return true;
+    if (entry.contains("map") && Folded(entry["map"].get<std::string>()).find(q) != std::string::npos) return true;
     return entry.contains("label") && Folded(entry["label"].get<std::string>()).find(q) != std::string::npos;
+}
+
+// The entries that answer the query, and of those the page asked for.
+inline json Page(json& entries, const DescribeOptions& o) {
+    FoldMapSlots(entries);
+    json wanted = json::array(), page = json::array();
+    for (json& entry : entries)
+        if (Wanted(o, entry)) wanted.push_back(std::move(entry));
+    entries = std::move(wanted);
+    for (size_t i = o.offset; i < entries.size() && page.size() < o.limit; ++i) page.push_back(Tidy(entries[i]));
+    return page;
 }
 
 // Every parameter of a live owner: ParamBlock2 parameters with types, values,
@@ -1233,8 +1396,15 @@ inline bool Wanted(const DescribeOptions& o, const json& entry) {
 inline json Describe(Animatable* owner, TimeValue t, const DescribeOptions& o = {}) {
     json entries = json::array();
     std::vector<std::string> seen;
+    // MAXScript lists "Image Frame Number" again as Image_Frame_Number, and base.shader as base_shader.
+    auto bare = [](const std::string& n) {
+        std::string key = Folded(n);
+        key.erase(std::remove(key.begin(), key.end(), '.'), key.end());
+        return key;
+    };
     auto known = [&](const std::string& n) {
-        return std::any_of(seen.begin(), seen.end(), [&](const std::string& m) { return _stricmp(m.c_str(), n.c_str()) == 0; });
+        const std::string key = bare(n);
+        return std::any_of(seen.begin(), seen.end(), [&](const std::string& m) { return bare(m) == key; });
     };
     ClassDesc* cd = GetCOREInterface()->GetDllDir().ClassDir().FindClass(owner->SuperClassID(), owner->ClassID());
     HandlerHelpers::RequireMaxScriptThread();
@@ -1251,7 +1421,7 @@ inline json Describe(Animatable* owner, TimeValue t, const DescribeOptions& o = 
             json entry = DescribeDef(cd, desc, def, block, t);
             seen.push_back(entry["name"].get<std::string>());
             seen.push_back(WideToUtf8(def.int_name));
-            if (Wanted(o, entry)) entries.push_back(std::move(entry));
+            entries.push_back(std::move(entry));
         }
     }
     for (const auto& [name, control] : SubControls(owner)) {
@@ -1260,7 +1430,7 @@ inline json Describe(Animatable* owner, TimeValue t, const DescribeOptions& o = 
         json entry = {{"name", name}, {"type", control->SuperClassID() == CTRL_MATRIX3_CLASS_ID ? "transform" : "point3"},
                       {"source", "subanim"}, {"value", SubControlGet(control, t)}, {"animatable", true},
                       {"controller", WideToUtf8(control->ClassName().data())}};
-        if (Wanted(o, entry)) entries.push_back(std::move(entry));
+        entries.push_back(std::move(entry));
     }
     size_t properties = 0;
     for (const std::string& name : MxsNames(owner)) {
@@ -1270,17 +1440,17 @@ inline json Describe(Animatable* owner, TimeValue t, const DescribeOptions& o = 
         const std::optional<json> value = MxsGet(owner, name, t);
         json entry = {{"name", name}, {"type", value ? ValueType(*value) : "value"}, {"source", "maxscript"}};
         if (value) entry["value"] = *value;
-        if (Wanted(o, entry)) entries.push_back(std::move(entry));
+        entries.push_back(std::move(entry));
     }
+    const json page = Page(entries, o);
     const size_t total = entries.size();
-    json page = json::array();
-    for (size_t i = o.offset; i < total && page.size() < o.limit; ++i) page.push_back(entries[i]);
     json out = {{"class", HandlerHelpers::MaxScriptVisibleClassName(owner)}, {"owner", OwnerLabel(owner)},
                 {"handle", (unsigned long long)Animatable::GetHandleByAnim(owner)},
                 {"params", page}, {"total", total}};
     if (o.offset + page.size() < total) out["next_offset"] = o.offset + page.size();
     out["coverage"] = {{"paramblock2_blocks", blocks}, {"maxscript_properties", properties},
-                       {"units", "distances in scene units, angles in degrees, percentages 0-100, colors 0-1, times in frames"}};
+                       {"units", "distances in scene units, angles in degrees, type percent 0-100, colors 0-1, times in frames; "
+                                 "a float is as stored"}};
     return out;
 }
 
@@ -1320,6 +1490,8 @@ inline json DescribeClass(ClassDesc* cd, TimeValue t, const DescribeOptions& o =
             if (!entry.contains("value")) continue;
             if (!entry.contains("default")) entry["default"] = entry["value"];
             entry.erase("value");
+            entry.erase("mapped");
+            entry.erase("map_off");
             entry.erase("choice");
         }
         out.erase("handle");
@@ -1332,13 +1504,11 @@ inline json DescribeClass(ClassDesc* cd, TimeValue t, const DescribeOptions& o =
             for (int i = 0; desc && i < desc->count; ++i) {
                 const ParamDef& def = desc->GetParamDef(desc->IndextoID(i));
                 if (!def.int_name || !*def.int_name) continue;
-                json entry = DescribeDef(cd, desc, def, nullptr, t);
-                if (Wanted(o, entry)) entries.push_back(std::move(entry));
+                entries.push_back(DescribeDef(cd, desc, def, nullptr, t));
             }
         }
+        const json page = Page(entries, o);
         const size_t total = entries.size();
-        json page = json::array();
-        for (size_t i = o.offset; i < total && page.size() < o.limit; ++i) page.push_back(entries[i]);
         out = {{"params", page}, {"total", total}, {"instance_probed", false}};
         if (o.offset + page.size() < total) out["next_offset"] = o.offset + page.size();
         out["coverage"] = {{"note", "declared ParamBlock2 parameters only; an instance may add MAXScript properties and subanims"}};
@@ -1567,9 +1737,12 @@ inline std::string Line(const json& entry) {
     };
     std::string line = entry["name"].get<std::string>() + ": " + entry["type"].get<std::string>();
     if (entry.value("list", false)) line += "[]";
+    if (entry.contains("units")) line += " (" + entry["units"].get<std::string>() + ")";
     if (entry.contains("value")) line += " = " + shown(entry["value"]);
     else if (entry.contains("default")) line += " = " + shown(entry["default"]);
     if (entry.contains("choice")) line += " (" + entry["choice"].get<std::string>() + ")";
+    if (entry.contains("map")) line += ", map " + entry["map"].get<std::string>();
+    if (entry.contains("mapped")) line += " = " + entry["mapped"].dump();
     if (entry.contains("range")) line += " [" + shown(entry["range"][0]) + ", " + shown(entry["range"][1]) + "]";
     if (entry.contains("choices")) {
         std::string items;
@@ -1579,7 +1752,7 @@ inline std::string Line(const json& entry) {
     if (entry.contains("label")) line += " \"" + entry["label"].get<std::string>() + "\"";
     if (entry.value("animatable", false)) line += " +anim";
     if (entry.value("read_only", false)) line += " read-only";
-    if (entry["source"] != "paramblock2") line += " (" + entry["source"].get<std::string>() + ")";
+    if (entry.contains("source")) line += " (" + entry["source"].get<std::string>() + ")";
     return line;
 }
 

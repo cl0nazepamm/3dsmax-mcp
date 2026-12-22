@@ -26,6 +26,8 @@ MCP_PIPE_ENV = "MCP_MAX_PIPE"
 # A call still unanswered after this long is checked for a blocking dialog.
 DIALOG_CHECK_AFTER = 1.0
 DIALOG_POLL_INTERVAL = 1.0
+# A window open for less than this may only flash by (a progress window): the next look decides.
+DIALOG_SETTLED_MS = 600
 MAX_BLOCKED_CALLS = 16
 # Reply deadline of every sent request (see MaxClient._await_response). Max
 # cancels main-thread work that has not started within its executor timeout
@@ -312,6 +314,10 @@ _kernel32.GetNamedPipeServerProcessId.argtypes = [wintypes.HANDLE, ctypes.POINTE
 _INVALID_HANDLE = wintypes.HANDLE(-1).value
 
 INSTANCE_LOCK_TIMEOUT = 10.0
+_HAND_STARTED = "a render started in 3ds Max itself is running"
+# A call waits this long in all behind another one while 3ds Max is at work on that: agents that share a server take
+# turns. Below the minute after which some MCP clients give a tool call up.
+TURN_TIMEOUT = 50.0
 # The bridge has no pipe instance for a few milliseconds when several connections close at once, for
 # example the calls queued behind a dialog finishing once it is answered. A connect inside that gap gets
 # "file not found", so it is retried this long before the pipe is called gone.
@@ -934,6 +940,34 @@ class MaxClient:
     def _label(pid: int | None, pipe: str | None = None) -> str:
         return f"3ds Max (PID {pid})" if pid else f"3ds Max ({pipe or 'unknown pipe'})"
 
+    def doing(self, what: str) -> None:
+        """What this thread's calls are, for the callers that wait behind them: "the script of 'chairs'"."""
+        self._local.doing = what
+
+    def caller_gone(self, gone: threading.Event) -> None:
+        """This thread's calls are for a caller that may give up while they wait their turn, which sets `gone`."""
+        self._local.gone = gone
+
+    def _take_turn(self, timeout: float) -> None:
+        """Take the pipe, waiting up to TURN_TIMEOUT behind a call that 3ds Max is seen to work on."""
+        if self._pipe_lock.acquire(blocking=False):
+            return
+        waited = min(timeout, INSTANCE_LOCK_TIMEOUT)
+        if not self._pipe_lock.acquire(timeout=max(0.001, waited)):
+            busy = self._busy_error(waited)
+            more = min(timeout, TURN_TIMEOUT) - waited
+            state = (busy.details.get("process") or {}).get("state")
+            stalled = state in (None, "blocked", "exited") and not busy.details.get("rendering")
+            if more <= 0 or stalled:
+                raise busy
+            if not self._pipe_lock.acquire(timeout=more):
+                raise self._busy_error(waited + more)
+        gone = getattr(self._local, "gone", None)
+        if gone is not None and gone.is_set():
+            self._pipe_lock.release()
+            raise MaxBusyError("The caller gave this call up while it waited its turn. Nothing was sent.",
+                               {"request_sent": False})
+
     def _busy_error(self, waited: float) -> MaxHealthError:
         """Build the error for a pipe lock that stayed held for ``waited`` seconds."""
         inflight = self._inflight_snapshot()
@@ -942,8 +976,12 @@ class MaxClient:
         state = (process or {}).get("state")
         details = {"inflight": inflight, "process": process, "waited_s": round(waited, 1), "request_sent": False}
         label = self._label(pid, (inflight or {}).get("target_pipe"))
-        running = (f"request '{inflight['cmd_type']}' has been running for {inflight['running_s']:.0f} s"
-                   if inflight else "another call holds the connection")
+        if state not in (None, "exited") and self._rendering():
+            details["rendering"] = True
+            return MaxBusyError(f"{label} is busy: {_HAND_STARTED}; waited {waited:.0f} s. Nothing was sent. Send it "
+                                "again, or call get_bridge_status to see whether the render is over.", details)
+        running = (f"{inflight.get('what') or 'request ' + repr(inflight['cmd_type'])} has been running for "
+                   f"{inflight['running_s']:.0f} s" if inflight else "another call holds the connection")
         limit = (inflight or {}).get("timeout_s")
         overdue = limit is not None and inflight["running_s"] >= limit + _grace(limit)
         # One sample is not enough to call a healthy-but-stalled op hung; only an overdue request is.
@@ -1265,9 +1303,7 @@ class MaxClient:
     ) -> bytes:
         data = (request + "\n").encode("utf-8")
         # Nothing is sent while another call holds the pipe, so giving up early is safe to retry.
-        lock_wait = min(timeout, INSTANCE_LOCK_TIMEOUT)
-        if not self._pipe_lock.acquire(timeout=max(0.001, lock_wait)):
-            raise self._busy_error(lock_wait)
+        self._take_turn(timeout)
         deadline = time.perf_counter() + timeout  # the call's own time starts once it holds the pipe
         try:
             pipe_name = self._route()
@@ -1291,6 +1327,8 @@ class MaxClient:
                     self._retargeted = None
                 self._inflight = {"cmd_type": cmd_type, "request_id": request_id, "target_pipe": pipe_name,
                                   "target_pid": pid, "timeout_s": timeout, "started": time.perf_counter()}
+                if getattr(self._local, "doing", ""):
+                    self._inflight["what"] = self._local.doing
                 try:
                     total_written = 0
                     while total_written < len(data):
@@ -1420,17 +1458,16 @@ class MaxClient:
             return
         process = diagnose_process(pid, _CPU_SAMPLE_S)
         state = process.get("state")
-        if state not in ("blocked", "busy", "exited"):
-            return
         inflight = self._inflight_snapshot()
         details = {"inflight": inflight, "process": process, "request_sent": True, "executed": False,
                    "bridge_error": str(response.get("error"))}
         what = (f"Its main thread never picked up request '{(inflight or {}).get('cmd_type')}', "
                 "so the bridge cancelled it before it ran.")
-        if state == "busy":
+        if state not in ("blocked", "exited"):
             raise MaxBusyError(
-                f"{self._label(pid)} is busy: {describe_process(process)}. {what} "
-                "Retry later, or call get_bridge_status to check whether Max is responding.",
+                f"{self._label(pid)} is busy: {self._at_work() or describe_process(process)}. Nothing ran: the call "
+                f"waited {NATIVE_QUEUE_TIMEOUT:.0f} s for its turn. Send it again, or call get_bridge_status to see "
+                "what 3ds Max is doing.",
                 details,
             )
         if state == "blocked":
@@ -1441,6 +1478,27 @@ class MaxClient:
             "Do not retry yet. " + HANG_ADVICE,
             details,
         )
+
+    def _health(self) -> dict[str, Any]:
+        """What the bridge tells of itself without its main thread, or {}."""
+        try:
+            health = json.loads(self._quiet_control("", "health").get("result") or "{}")
+            return health if isinstance(health, dict) else {}
+        except Exception:  # what it adds to a message is an extra
+            return {}
+
+    def _rendering(self) -> bool:
+        """Whether a render that did not come through the bridge runs; the queue waits for its end."""
+        return bool((self._health().get("mainThread") or {}).get("rendering"))
+
+    def _at_work(self) -> str:
+        """What holds 3ds Max's main thread, or ""."""
+        health = self._health()
+        running = (health.get("executor") or {}).get("running")
+        if running:
+            return (f"another client's '{running.get('cmdType') or 'unlabelled'}' request has been running for "
+                    f"{(running.get('runningMs') or 0) / 1000:.0f} s")
+        return _HAND_STARTED if (health.get("mainThread") or {}).get("rendering") else ""
 
     def _reply_wait(self, timeout: float, probe: bool = False) -> float:
         """Seconds a sent request waits for its reply before it is left running in Max.
@@ -1574,10 +1632,8 @@ class MaxClient:
         pipe = (self._bound_target or {}).get("target_pipe")
         if pipe and pipe in self._no_dialog_watch:
             return {}
-        saved = getattr(self._local, "last_response", None), getattr(self._local, "last_error", None)
         try:
-            response = self._send_control_command(json.dumps({"action": action}), "native:max_dialogs", 3.0,
-                                                  probe=True, diagnose=False)
+            response = self._quiet_control(json.dumps({"action": action}), "native:max_dialogs")
             result = json.loads(response.get("result") or "{}")
             return result if isinstance(result, dict) else {}
         except MaxBridgeError as exc:
@@ -1585,6 +1641,12 @@ class MaxClient:
             if pipe and "unknown command type" in exc.bridge_message.lower():
                 self._no_dialog_watch.add(pipe)
             raise
+
+    def _quiet_control(self, command: str, cmd_type: str) -> dict[str, Any]:
+        """A read-only control probe of 3 s that leaves this thread's record of its own call alone."""
+        saved = getattr(self._local, "last_response", None), getattr(self._local, "last_error", None)
+        try:
+            return self._send_control_command(command, cmd_type, 3.0, probe=True, diagnose=False)
         finally:
             self._local.last_response, self._local.last_error = saved
 
@@ -1645,37 +1707,45 @@ class MaxClient:
             raise RuntimeError(f"native:core {action} returned no status object")
         return result
 
-    def _dialogs_blocking(self, request_id: str) -> list[dict[str, Any]]:
-        """Main-thread dialogs holding this request: its own, or any while it is queued.
+    @staticmethod
+    def _holding(status: dict[str, Any], request_id: str) -> list[dict[str, Any]]:
+        """The dialogs of a monitor status that hold this request: while a request runs, those that came up
+        during it, for that one and for those queued behind it; when none runs, any one holds the queue.
 
         Nothing while the bridge reports that Max's main thread stopped pumping: it
         is then busy or hung whatever dialog is open (the rule get_bridge_status
         applies), and the deadline diagnosis decides.
         """
+        if status.get("main_thread_pumping") is False:
+            return []
+        requests = status.get("requests", [])
+        state = next((r.get("state") for r in requests if r.get("request_id") == request_id), None)
+        if state not in ("running", "queued"):
+            return []
+        at_work = {r.get("request_id") for r in requests if r.get("state") == "running"}
+        return [d for d in status.get("dialogs", []) if isinstance(d, dict) and d.get("main_thread")
+                and not _NOT_DIALOG_TITLE.match(str(d.get("title", "")))
+                and d.get("age_ms", DIALOG_SETTLED_MS) >= DIALOG_SETTLED_MS
+                and (not at_work or at_work.intersection(d.get("during_requests", [])))]
+
+    def _dialogs_blocking(self, request_id: str) -> list[dict[str, Any]]:
+        """Main-thread dialogs holding this request, read where they can be. One known not to be modal holds nothing."""
         try:
             status = self._dialog_control("status")
-            if status.get("main_thread_pumping") is False:
+            dialogs = self._holding(status, request_id)
+            if not dialogs or self._rendering():  # a render's own progress window
                 return []
-            listed = [d for d in status.get("dialogs", []) if isinstance(d, dict)]
             # Of any thread: inspect on a bridge without the native exclusion would read them too.
-            tool_windows = [d for d in listed if _NOT_DIALOG_TITLE.match(str(d.get("title", "")))]
-            dialogs = [d for d in listed if d.get("main_thread") and d not in tool_windows]
-            state = next((r.get("state") for r in status.get("requests", [])
-                          if r.get("request_id") == request_id), None)
-            if state == "running":
-                dialogs = [d for d in dialogs if request_id in d.get("during_requests", [])]
-            elif state != "queued":
-                return []
-            if not dialogs:
-                return []
-            if tool_windows:
+            if any(_NOT_DIALOG_TITLE.match(str(d.get("title", ""))) for d in status["dialogs"] if isinstance(d, dict)):
                 return dialogs  # inspect would read those windows too: report the summaries only
-            wanted = {d.get("dialog_id") for d in dialogs}
             try:
-                inspected = self._dialog_control("inspect").get("dialogs", [])
+                inspected = {d.get("dialog_id"): d for d in self._dialog_control("inspect").get("dialogs", [])}
             except Exception:
-                inspected = []  # An inspect past its deadline still leaves the summaries.
-            return [d for d in inspected if d.get("dialog_id") in wanted] or dialogs
+                inspected = {}  # An inspect past its deadline still leaves the summaries.
+            # Asked again: a queued request may just have been between two others, with no dialog in its way.
+            still = {d.get("dialog_id") for d in self._holding(self._dialog_control("status"), request_id)}
+            read = [inspected.get(d.get("dialog_id"), d) for d in dialogs if d.get("dialog_id") in still]
+            return [d for d in read if d.get("modal") is not False]
         except Exception:
             return []
 

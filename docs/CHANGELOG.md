@@ -4,8 +4,53 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- **Several agents can build one scene.** Each passes its name, `run_python(code, agent="chairs")`, and has its own variables, undo steps and checks. A reply's `others` says what an agent did to another's objects, to both of them, and which names clash; `mx.agents()` gives the objects each one made. Scripts that ran side by side under one name are told to use two.
+- **Esc in 3ds Max stops a long script.** After two seconds the title bar says who is working and for how long. The line that was running is undone, and the agent is told to ask before it goes on.
+- **Helpers for what a script does most**: `mx.cone`, `torus`, `tube`, `text`, `dummy`, `group`, `extrude`, `lathe`, `sweep`, `array` (row, grid, ring), `mirror`, `scatter`, `drop`, `align`, `measure`, `bbox`, `raycast`, `uv_map`, `light`, `camera`, `sun`, `render`, `keyframes`, `import_file`, `export`, `undo` and `rollback`. `mx.<tool>()` runs any tool, and a name `mx` does not have names the nearest one.
+- **`sdk.raycast(origin, direction, nodes)`** and **`node.drop(onto, gap)`**.
+- **A script's reply checks what it built.** `check` lists meshes the script made or moved that touch nothing, go into each other, or share a face with another part so that the two flicker, or says there are none. Imported and opened files are left alone.
+- **`mx.material(name="Steel", metalness=1)`** makes a material that is on no object yet, for `material=steel` or `material="Steel"` later.
+- **`sdk.nodes.new(..., color="#8a5a33")`** and **`sdk.scene_color("#8a5a33")`**, the linear value a screen color has in a parameter. `sdk.contacts` pairs count `coplanar_faces`.
+- **`mx.mesh("Panels", polygons)`** takes polygons as lists of points, no numbering, and joins the points that coincide. `uvs=100` maps at real size, `smooth=30` sets smoothing groups by angle; `weld`, `material_ids` and `pivot` as well. `create_mesh` and `sdk.create_mesh` take the same. The mesh is built natively from shared memory: 250,000 quads in about 0.3 s.
+- **`render_setup` settings `device`, `denoise`, `background` and `background_color` on Arnold**, and **`tone_mapping`** (`"aces"`, `"none"` or a view's name) on every renderer whose pictures 3ds Max saves (3ds Max 2025 and later; 2024 reads textures wrongly with OCIO on). The denoiser goes behind the imagers there are.
+- **An emitter shows a picture** (`path`): screens and signs that light the scene, on Arnold, ART and the photometric renderers.
+- **A camera's `roll`** in degrees, positive clockwise. Aimed elsewhere, a camera keeps it.
+- **Arnold's integer parameters have names**: `subsurface_type="randomwalk"`, `swrap="mirror"`, and `mx.params` lists them.
+- **A map given for an Arnold color or number** (`base_color`, `specular`) goes into its map slot and switches it on.
+- **`mx.show(shot, "photo.jpg")`** puts a render or capture beside its reference in one picture, and `crop=(left, top, right, bottom)` enlarges the same part of both, or one part of a drawing.
+- **`mx.overlay("photo.jpg")`** draws the scene's visible edges over a reference photo, seen through the scene's camera, so an agent sees where the model is off without a render: a room of 18 million triangles in 0.7 s. `mx.overlay("photo.jpg", "Cam", ["Table", "Chair*"])` draws some objects only, and `crop` enlarges a part. Neither the scene nor the views change, and `left_out` says what has no line and why.
+- **A render can be ended.** `mx.render(..., time_limit=60)` stops there, a render ends with its script's own `timeout_s`, and `render_automations(action="cancel")` stops one from another call. The reply says `stopped`, why, after how many `seconds`, and keeps the picture so far (`partial`).
+- **`mx.capture(chair, "front", isolate=True)`** hides everything else while the picture is taken.
+- **`image_max_edge`** in `mcp_config.ini`: the longest side of an image the model is shown (256 to 4096, default 1280).
+
 ### Changed
 
+- **A running server follows an update.** When the installed source changes, the next request is answered by the new code and the client is told to list the tools again; the selected 3ds Max and running jobs stay, and scripts' variables begin anew. A server started before this version needs one last restart.
+- **Manuals are read without 3ds Max.** A script that only calls `mx.help` or `mx.find_tools` is answered by the server in milliseconds, also while 3ds Max is busy, rendering or closed.
+- **Calls wait for a render started by hand** in 3ds Max; they used to run inside it. Live previews, such as Arnold's viewport, hold nothing up. A call that got no turn says what 3ds Max was busy with and that nothing ran, and one that waited long says for how long (`waited`).
+- **3ds Max stays usable while agents work.** Its window gets a turn between calls, however many are queued, and longer while the user is working in it; calls that followed each other closely left it none. During a long script Windows no longer calls it "Not Responding". A script that kept Max for more than 10 s is told to send its work in shorter ones.
+- **A call waits its turn** for up to 50 s behind another one that 3ds Max is at work on, instead of failing with `MAX_BUSY` after 10.
+- **The agent skill is a quarter of its former length.** What concerns one tool is in that tool's manual, and the MAXScript pitfalls are in the MAXScript reference.
+- **`mx.params` lists an Arnold input once.** `base_color`, `base_color.connected` and `base_color.shader` are one entry with the map's name; a Standard Surface went from 275 entries to 67. Values read `0.8`, not `0.800000011920929`, and ranges without a real limit are left out.
+- **`check` says each fault once**, until it is mended or the scene is begun anew, and counts what was told before.
+- **`mx.tools.<name>` calls are about fifteen times faster** (1 ms for one parameter instead of 18 ms), and the viewports repaint once per script.
+- **A failing line no longer undoes the whole script.** Only that line is undone. What ran before it stays in the scene as one undo step, and the reply says which line to go on from (`details.kept`, `details.state`). `mx.rollback()` undoes everything.
+- **Variables, imports and functions stay for the next script**, whether the last one succeeded or failed. Each MCP client has its own.
+- **`"#rrggbb"` is the color a screen shows.** In a material, map or light it is converted to the scene-linear value, through 3ds Max's color management; it was stored as it is and came out too pale. Three numbers are linear and used as given. Wire and layer colors are unchanged.
+- **An import or a merge ends the script's undo step.** 3ds Max records neither for undo and drops its undo history on an import. A rollback now deletes what the file brought in and answers `rolled_back: "partly"` when something from before it stays.
+- **FBX files imported through `mx` or `sdk` always add nodes.** The importer's remembered mode, by default "add and update", rewrote scene nodes of the same name. That setting is put back afterwards.
+- **Makers take what a script would write.** `pos`, `rot`, `scale`, `parent`, `layer`, `material`, `color` and any parameter of the class work on each of them, `size=(x, y, z)` too. Everyday names (`position`, `location`, `rotation`, ...) map to the class's own. `mx.add_modifier(node, "Bend", angle=30)`, `mx.material(node, base_color="#cc2222")` (a PhysicalMaterial) and `mx.boolean(a, b)` do too, and a list goes wherever a node does.
+- **`mx.mesh` counts face vertices from 0.** Faces that use the vertex count and no 0 are still read as counting from 1.
+- **sdk nodes** take a color, a material and a parent by name or value, read and set their object's own parameters (`node.radius = 12`), have `size` settable, `move` and `rotate` by axis, and answer a wrong name with the right one.
+- **Captures show themselves and leave the user's view alone.** `mx.capture()` opens the agent viewport when it is not open. `show=False` keeps the image out of the reply. It takes objects by themselves or by name, several at once, together with `views=`, and `shading="realistic"` and other everyday words.
+- **`mx.light("Key", intensity=2500)`** and `render_setup(lights=[{"name": "Key", ...}])` change a light that exists without its `kind`.
+- **`for node in mx.scene()`** goes over the scene's nodes; the overview's keys work as before.
+- **`contact_check` calls flush faces touching.** Parts that share a face were reported as intersecting. A duplicate left in the same place counts as penetrating. Inside 3ds Max it measures with `sdk.contacts`, in the same report. `names` and `against` may share nodes.
+- **`mx.tools.smart_import` is `sdk.smart_import`**, with its arguments and report; the older importer behind it is gone.
+- **`mx.find` and `mx.selection` return the nodes themselves**, also where several share a name, and `mx.find` returns every match (it stopped at 100).
+- A script's reply lists its calls in one line of text (`calls`). An error's `code` is at the top level, beside `error`.
 - **`sdk.smart_import` imports an asset with its materials.** It takes a file or a folder (`path`, was `folder`), and gives every material slot the importer made a `material_class` material (OpenPBR by default; Physical, Arnold, Redshift, V-Ray, Corona, FStorm and Octane too, or `"keep"`). Each slot is built from its own texture set: the maps it references, plus the maps of that set the format dropped (metalness, roughness or a packed ORM, normal, bump, opacity); else a set its name matches; else the file's own match. A camera's body, lens and strap each get their own maps, and Multi/Sub-Object slots stay in place.
   - `grid_spacing` is optional and off by default (`None` keeps the files' positions).
   - `bindings={"*_lens": "glass", "Body*": "<set>"}` routes slots by name. `dry_run=True` lists each file's importer and texture sets. The report gives every slot's decision, reason and the live `Material` now in it.
@@ -17,8 +62,33 @@ All notable changes to this project are documented here.
   - Data maps load raw; colour maps follow 3ds Max's input colour rules. AO is not multiplied into the base colour, and a Megascans Specular (F0) map beside roughness or metalness is left out. Glass slots are transmissive. Height maps are wired only with `displacement=True`.
 - **Variant meshes share their maps.** `Grass_VarA_LOD0`, `Grass_VarB_LOD0` and `Grass_VarC_LOD0` all take the `Grass` set; before, only the first did and the rest came out untextured.
 
+### Removed
+
+- **The `full` tool profile, and `tool_docs` with it.** Code Mode is now the only mode: a client lists `run_python` and the four tools that choose a 3ds Max, and scripts reach every tool as `mx.tools.<name>`. The installers no longer ask, and `--tool-profile` and `/TOOLPROFILE` are gone. A `tool_profile` or `tool_docs` left in `mcp_config.ini`, or `MCP_TOOL_PROFILE` in a client's settings, does nothing.
+
 ### Fixed
 
+- **A script never runs in the server because 3ds Max is busy.** It answers `MAX_BUSY`, to be sent again.
+- **Materials made for later stay.** One made by `mx.material(name=...)` or `sdk.materials.new` is found by name until another scene is loaded, on an object or not; 3ds Max dropped it once nothing wore it.
+- Renders without a file name of their own no longer overwrite each other's picture.
+- `mx.qa` checks meshes of any size inside 3ds Max; it stopped at 500,000 faces.
+- Parameters shown as percentages (a camera's `vertical_shift`) say that 1 is 100%, and a wrong `sdk` name gets the nearest right one.
+- `scripts/dev/mcpcall.py` runs `run_python`, from an argument, a file or stdin.
+- **A picture rewritten on disk renders as it is now.** Arnold keeps textures by file name for the whole session, on CPU and GPU, and showed the old one; the render's `note` names the pictures it read again.
+- **pymxs values** (nodes, materials, maps, colors, points, angles and arrays) work wherever `mx` and `sdk` take their own, and `mx.material` and `mx.params` take a map itself for a map slot. A pymxs object given where numbers belong is refused; it froze 3ds Max.
+- **A call waiting behind another one is no longer reported as blocked by a window that holds nothing**, such as the Security Messages 3ds Max opens at startup.
+- **A render or an OBJ import is no longer reported as blocked by a dialog.** The rendered frame window, Arnold's RenderView, a renderer's messages and the OBJ importer's progress window were taken for dialogs waiting for an answer (`BLOCKED_BY_DIALOG`) while the work went on.
+- **`render_setup` says when every pixel of a render is black**, as when Arnold's GPU mode fails on an unsupported driver; it reported the render as done and nothing more.
+- A light's `rgb` and `settings.background_color` take `"#rrggbb"`.
+- An emitter warmer than its material reaches (2700 K on a PhysicalMaterial, which starts at 3000 K) takes the blackbody color instead of being refused.
+- The note about open dialogs comes once per script, not once per call.
+- Classes are found by their MAXScript names (`Bitmaptexture`, `Physical_Camera`) wherever a class is asked for, and by everyday kinds (`texture`, `maps`, `materials`).
+- Materials made by a line that was undone no longer stay in the scene's material list.
+- `mx.help("render_setup")` prints the tool's manual too; an error of the script itself no longer comes with a hint about tools.
+- Light kinds `rect`, `area`, `quad`, `plane` and `disc` are understood.
+- Hiding a node and renaming a material or map through `sdk` can be undone, by 3ds Max and by a rollback.
+- The agent viewport opens again by itself after a reset or a file open; the first capture failed until it was released.
+- A rollback after an FBX import that updated existing nodes could crash 3ds Max.
 - A mesh named after its folder (`cassette_player/cassette_player_2k.fbx`) is no longer read as a Megascans bundle whose id is the folder's last word.
 - Arnold's auto-generated `.tx` caches next to the images are no longer scanned as textures.
 

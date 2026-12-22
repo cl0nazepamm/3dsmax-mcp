@@ -11,19 +11,23 @@ from __future__ import annotations
 import math
 import os
 import re
+import sys
 import tempfile
 import time
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from ...core import jobs
+from ...core.coerce import light_kind
 from ..inspection import _plugin_schema as api
 from . import _photometry as photo
 from . import _presets as presets
+from . import _textures as textures
 
 # What a spec may say besides the recipe's own fields.
 ENGINE_KEYS = {"name", "kind", "position", "aim_at", "direction", "up", "elevation", "azimuth", "intensity",
-               "unit", "preset", "ev", "ev100", "iso", "shutter", "shutter_speed", "exposure_comp",
+               "roll", "unit", "preset", "ev", "ev100", "iso", "shutter", "shutter_speed", "exposure_comp",
                "white_balance", "native", "replace", "sharing", "map", "objects"}
 UNIT_ALIASES = photo.UNIT_ALIASES
 PHOTOMETRIC = photo.PHOTOMETRIC_UNITS
@@ -68,6 +72,22 @@ def look_rows(direction: list[float], up: list[float] | None = None) -> list[lis
     hint = up if up is not None else ([0.0, 1.0, 0.0] if abs(z[2]) > .999 else [0.0, 0.0, 1.0])
     x = _normalize(_cross(hint, z), "up (it is parallel to the direction)")
     return [x, _normalize(_cross(z, x), "up"), z]
+
+
+def rolled(rows: list[list[float]], degrees: float) -> list[list[float]]:
+    """The rows turned about the view axis: a camera rolled clockwise, as whoever holds it sees it."""
+    x, y, z = rows
+    c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+    return [[c * a - s * b for a, b in zip(x, y)], [c * b + s * a for a, b in zip(x, y)], z]
+
+
+def roll_of(rows: list[list[float]]) -> float | None:
+    """The roll `rolled` gave, in degrees; None looking straight up or down, where nothing is upright."""
+    z = _normalize(rows[2], "direction")
+    if abs(z[2]) > .999:
+        return None
+    x, y, _ = look_rows([-part for part in z])
+    return math.degrees(math.atan2(sum(a * b for a, b in zip(rows[1], x)), sum(a * b for a, b in zip(rows[1], y))))
 
 
 def sun_travel(elevation: float, azimuth: float) -> list[float]:
@@ -119,6 +139,17 @@ def _scalar(kind: str, value: Any, where: str, neutral: bool) -> Any:
     return fail("SCHEMA_CONFLICT", f"{where}: a {kind} parameter has no typed writer.")
 
 
+def scene_rgb(value: Any) -> Any:
+    """'#rrggbb', a screen color, as its scene-linear [r, g, b]; anything else as it is."""
+    if not (isinstance(value, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", value)):
+        return value
+    sdk = sys.modules.get("_mx")
+    if sdk is not None and hasattr(sdk, "scene_color"):
+        return [float(c) for c in sdk.scene_color(value)]  # in the rendering space
+    screen = [int(value[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    return [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in screen]
+
+
 def native_value(prop: dict[str, Any], value: Any, where: str, neutral: bool) -> Any:
     """A value in the form plugin_patch writes into `prop`; neutral angles are degrees."""
     kind = _element(prop)
@@ -126,10 +157,13 @@ def native_value(prop: dict[str, Any], value: Any, where: str, neutral: bool) ->
         return value
     if prop["type"].endswith("[]") or kind in VECTORS:
         size = VECTORS.get(kind)
+        if neutral and size in (3, 4):
+            value = scene_rgb(value)
         if size == 4 and isinstance(value, (list, tuple)) and len(value) == 3 and neutral:
             value = list(value) + [1.0]  # an rgb for a color with alpha
         if not isinstance(value, (list, tuple)) or (size is not None and len(value) != size and not prop["type"].endswith("[]")):
-            fail("BAD_PARAM", f"{where} takes {size or 'a list of'} numbers.")
+            fail("BAD_PARAM", f"{where} takes {'[r, g, b], each 0-1 and linear, or ' if kind in ('color', 'color4') else ''}"
+                 + ("'#rrggbb'." if kind in ("color", "color4") else f"{size or 'a list of'} numbers."))
         inner = "float" if kind in VECTORS else kind
         return [_scalar(inner, item, where, neutral) for item in value]
     return _scalar(kind, value, where, neutral)
@@ -464,6 +498,9 @@ class Item:
         self.bound = False  # an existing map bound as the environment, as it is
         self.worn = recipe["objects"][self.main]["super"] == "material"  # a material given to objects
         self.targets: list[dict[str, Any]] = []         # those objects: handle, name, area_m2
+        # Parts made only when a field is given (the picture an emitter shows).
+        self.left_out = {obj for obj, part in recipe["objects"].items()
+                         if part.get("when") and (not isinstance(spec, dict) or spec.get(part["when"]) is None)}
 
     def ident(self, obj: str) -> str:
         return f"{self.key}.{obj}"
@@ -540,8 +577,12 @@ class Compiler:
 
         if creating:
             for name, value in (recipe.get("set") or {}).items():
+                if target(name)[0] in item.left_out:
+                    continue
                 if isinstance(value, str) and value.startswith("@"):
                     part, _, facet = value[1:].partition(":")
+                    if part in item.left_out:
+                        continue
                     value = item.owner_ref(part)
                     if facet == "node":  # the scene node of an object created in this plan
                         value = {"created": value["created"] + ":node"}
@@ -563,16 +604,24 @@ class Compiler:
 
         # A recipe may bind a placement word itself (a sun whose elevation is a parameter).
         given = {k: v for k, v in spec.items() if (k not in ENGINE_KEYS or k in fields) and v is not None}
-        if "kelvin" not in fields and "rgb" in fields and given.get("rgb") is None:
-            # No Kelvin on this object: the blackbody colour stands in for it, on an update as well
-            # (only a new object takes the recipe's default temperature).
+        if "rgb" in given:
+            given["rgb"] = scene_rgb(given["rgb"])
+        asked, own = given.get("kelvin"), fields.get("kelvin")
+        limits = own if isinstance(own, dict) else {}
+        beyond = (isinstance(asked, (int, float)) and not isinstance(asked, bool) and 1000 <= asked <= 40000
+                  and not limits.get("min", asked) <= asked <= limits.get("max", asked))
+        if (own is None or beyond) and "rgb" in fields and given.get("rgb") is None:
+            # No Kelvin on this object, or not that far (a PhysicalMaterial starts at 3000): the blackbody
+            # colour stands in for it, on an update as well (only a new object takes the recipe's default).
             kelvin = given.pop("kelvin", (recipe.get("defaults") or {}).get("kelvin") if creating else None)
             if kelvin is not None:
                 if isinstance(kelvin, bool) or not isinstance(kelvin, (int, float)) or not math.isfinite(kelvin) or kelvin <= 0:
                     fail("BAD_PARAM", "kelvin must be a positive number.")
                 given["rgb"] = photo.kelvin_to_linear_rgb(float(kelvin))
                 if spec.get("kelvin") is not None:
-                    item.notes.append(f"{kelvin:g} K written as its blackbody colour (this object takes a colour only)")
+                    item.notes.append(f"{kelvin:g} K written as its blackbody colour (this object "
+                                      + (f"takes {limits.get('min', 0):g} to {limits.get('max', 40000):g} K)" if beyond
+                                         else "takes a colour only)"))
         if recipe.get("exposure") and "f_number" not in fields:
             given.pop("f_number", None)  # no aperture to set here: it only enters the EV100 of iso and shutter
         unknown = sorted(set(given) - set(fields))
@@ -1055,6 +1104,14 @@ class Compiler:
         bound = recipe.get("fields") or {}  # placement words the recipe stores as parameters are not an aim
         aimed = any(spec.get(k) is not None and k not in bound for k in ("direction", "aim_at", "elevation", "azimuth"))
         up = _normalize(_vector(spec["up"], "up"), "up") if spec.get("up") is not None else None
+        roll = spec.get("roll")
+        if roll is not None:
+            if isinstance(roll, bool) or not isinstance(roll, (int, float)) or not math.isfinite(roll):
+                fail("BAD_PARAM", "roll is degrees: positive turns a camera clockwise.")
+            if up is not None:
+                fail("BAD_PARAM", "Give up or roll, not both.")
+            if aim != "-z" or not item.is_node:
+                fail("UNSUPPORTED", f"{self.preset['label']} '{item.kind}' has no roll.")
         if not item.is_node:
             if position is not None or aimed:
                 fail("BAD_PARAM", f"{self.preset['label']} '{item.kind}' is not a scene object; it has no position or direction.")
@@ -1081,26 +1138,52 @@ class Compiler:
                 distance = float(recipe.get("distance_m", 10)) / self.ctx["meters_per_unit"]
                 position = [-x * distance for x in travel]
             return {"position": position}
-        held = None if creating or not aimed else _matrix_read(item.node)
+        held = None if creating or not (aimed or roll is not None) else _matrix_read(item.node)
         direction = self._direction(spec, position if position is not None else (held[3] if held else None),
                                     [-x for x in held[2]] if held else None)
         if creating:
             if direction is None and recipe.get("oriented"):
                 fail("BAD_PARAM", f"A {item.kind} needs aim_at or direction" +
                      (" (or elevation and azimuth)." if item.kind in ("sun", "moon") else "."))
-            return {"matrix": (look_rows(direction, up) if direction else IDENTITY) + [position or [0.0, 0.0, 0.0]]}
+            rows = look_rows(direction, up) if direction else IDENTITY
+            return {"matrix": (rolled(rows, roll) if roll else rows) + [position or [0.0, 0.0, 0.0]]}
+        if direction is None and roll is not None:
+            direction = [-x for x in held[2]]
+        elif held is not None and roll is None and up is None and item.kind == "camera":
+            roll = roll_of(held)  # aimed elsewhere, a camera keeps the roll it had
         if direction is None and position is None:
             return None
         if direction is None:
             return {"position": position}
         current = held or _matrix_read(item.node)
-        return {"matrix": look_rows(direction, up) + [position or current[3]]}
+        rows = look_rows(direction, up)
+        return {"matrix": (rolled(rows, roll) if roll else rows) + [position or current[3]]}
 
     # -- items ------------------------------------------------------------
+
+    def _kind_of(self, spec: dict[str, Any]) -> str:
+        """The kind of the light `spec` names: an edit of one that exists need not repeat it."""
+        name = spec.get("name")
+        found = find_node(name) if isinstance(name, str) and name else None
+        if found is None:
+            fail("BAD_PARAM", "Each new light needs a kind, e.g. {'kind': 'sphere', 'radius': 5, ...}"
+                 + (f"; there is no '{name}' yet." if name else "."))
+        class_id = found["identity"]["class_id"]
+        kinds = {kind: recipe for kind, recipe in self.preset["recipes"].items()
+                 if recipe["objects"][presets.main_object(recipe)]["super"] == "light" and matches(recipe, class_id)}
+        if len(kinds) > 1:  # one class serves several kinds, told apart by its parameters
+            params = sorted({param for recipe in kinds.values() for param in recipe.get("match") or {}})
+            values = _inspect(found["owner_ref"], params)["values"]
+            kinds = {kind: recipe for kind, recipe in kinds.items() if matches(recipe, class_id, values)}
+        if not kinds:
+            fail("KIND_MISMATCH", f"'{name}' exists and is a {found['identity']['label']}, not a light of "
+                 f"{self.preset['label']}. Delete it or use another name.")
+        return next(iter(kinds))
 
     def add(self, kind: str, spec: dict[str, Any], index: int) -> Item:
         if not isinstance(spec, dict):
             fail("BAD_PARAM", f"A {kind} is described by a dict of fields.")
+        kind = kind or self._kind_of(spec)
         recipe = recipe_of(self.preset, kind)
         name = spec.get("name") or DEFAULT_NAMES.get(kind) or f"{kind.capitalize()}_{index + 1:02d}"
         if not isinstance(name, str):
@@ -1164,6 +1247,8 @@ class Compiler:
         placement = self._place(item, creating) if (item.is_node or creating) else None
         if creating:
             for obj, obj_spec in recipe["objects"].items():
+                if obj in item.left_out:
+                    continue
                 main = obj == item.main
                 self.plan.create(item.ident(obj), obj_spec, self.schemas.of(obj_spec),
                                  name if main and (item.is_node or item.worn) else "",
@@ -1288,6 +1373,9 @@ class Compiler:
         wanted: dict[str, tuple[Any, bool, Any]] = {}
         for name, value in values.items():
             binding = presets.binding_of(bound[name]) if name in bound else {"param": name}
+            if "chain" in binding:
+                self._switch(name, binding, value)
+                continue
             if "values" in binding:
                 if value not in binding["values"]:
                     fail("BAD_PARAM", f"{name} is one of {', '.join(binding['values'])}.")
@@ -1301,6 +1389,8 @@ class Compiler:
             for other, fixed in (binding.get("with") or {}).items():
                 wanted.setdefault(other, (fixed, False, name))
             wanted[binding["param"]] = (value, name in bound, name)
+        if not wanted:
+            return sorted(values)
         state = _inspect({"root": "renderer"}, sorted(wanted))
         known = {p["name"]: p for p in state["properties"]}
         for param, (value, neutral, asked) in wanted.items():
@@ -1313,6 +1403,126 @@ class Compiler:
                 continue
             self.plan.write(state, known[param], raw)
         return sorted(values)
+
+    def _switch(self, name: str, binding: dict[str, Any], value: Any) -> None:
+        """Turn a map in one of the renderer's chains on or off (Arnold's denoiser among its imagers)."""
+        if type(value) is not bool:
+            fail("BAD_PARAM", f"settings.{name} takes true or false.")
+        chain = binding["chain"]
+        found, last, link = _chained(binding)
+        if found is not None:
+            if found["values"].get(binding["param"]) is not value:
+                self.plan.write(found, Schemas.prop(found, binding["param"]), value)
+        elif value:
+            if last["values"].get(link) is not None:
+                fail("UNSUPPORTED", f"{self.preset['label']}'s {chain['from']} holds a map that takes no input, so "
+                     f"{name} has nowhere to go; add it by hand.")
+            spec, ident = {"super": "texmap", "class": list(chain["add"])}, f"setting.{name}"
+            self.plan.create(ident, spec, self.schemas.of(spec))
+            self.plan.write(last, Schemas.prop(last, link), {"created": ident})
+            if link == chain["link"]:
+                for other, wanted in (chain.get("with") or {}).items():
+                    self.plan.write(last, Schemas.prop(last, other), wanted)
+
+
+def _chained(binding: dict[str, Any]) -> tuple[dict[str, Any] | None, dict[str, Any], str]:
+    """(the map a chain setting switches, or None; the end of the chain and the slot a new one goes in)."""
+    chain = binding["chain"]
+    last, link = _inspect({"root": "renderer"}, [chain["from"]]), chain["from"]
+    for _ in range(32):
+        ref = last["values"].get(link)
+        if not isinstance(ref, dict):
+            break
+        state = _inspect(ref, sorted({binding["param"], chain["link"], *(chain.get("with") or ())}))
+        if tuple(state["identity"]["class_id"]) in {tuple(item) for item in chain["classes"]}:
+            return state, last, link
+        if not any(prop["name"] == chain["link"] for prop in state["properties"]):
+            break
+        last, link = state, chain["link"]
+    return None, last, link
+
+
+def _read_settings(preset: dict[str, Any], names: Any, active_only: bool = False) -> dict[str, Any]:
+    """Settings of the renderer as they are, by neutral name or the renderer's own."""
+    bound = preset.get("settings") or {}
+    bindings = {name: presets.binding_of(bound[name]) if name in bound else {"param": name} for name in names}
+    plain = {name: binding for name, binding in bindings.items() if "chain" not in binding}
+    out: dict[str, Any] = {}
+    for name, binding in bindings.items():
+        if "chain" in binding:
+            found = _chained(binding)[0]
+            out[name] = bool(found and found["values"].get(binding["param"]))
+    if plain:
+        values = _inspect({"root": "renderer"}, sorted({b["param"] for b in plain.values()} |
+                                                       {other for b in plain.values() for other in b.get("with") or ()}))["values"]
+        for name, binding in plain.items():
+            active = all(_same(values.get(other), wanted) for other, wanted in (binding.get("with") or {}).items())
+            if binding["param"] in values and (active or not active_only):
+                out[name] = _decode_setting(binding, values[binding["param"]])
+    return {name: out[name] for name in sorted(out)}
+
+
+# ── Tone mapping ─────────────────────────────────────────────────
+# The view 3ds Max's color management puts on the pictures it saves: the scene's, whatever renders.
+
+def _view_script(body: str) -> list[str]:
+    from ...server import client
+
+    # 2024's OCIO modes are left alone: with them on it reads textures without their sRGB curve, and the camera's
+    # exposure encodes the picture before the view does. 2025 has one conversion for every file; later ones have
+    # their own for linear files, which stays.
+    script = ('(if (maxVersion())[1] < 27000 or ColorPipelineMgr == undefined then "missing" else (local m = ColorPipelineMgr, c = "", d = "", v = ""; '
+              'local typed = try (m.GetDefaultOutputConversion fileType:#GammaEncoded; true) catch (false); '
+              + body + 'local k = if typed then m.GetDefaultOutputConversion colorSpace:&c display:&d viewTransform:&v fileType:#GammaEncoded '
+              'else m.GetDefaultOutputConversion colorSpace:&c display:&d viewTransform:&v; '
+              '(m.Mode as string) + "|" + (k as string) + "|" + v))')
+    return str(client.send_command(script, cmd_type="maxscript").get("result", "")).strip('"').split("|")
+
+
+def tone_mapping_now() -> str | None:
+    """"aces", "none" or the name of another view; None before 3ds Max 2025, which has none that work."""
+    parts = _view_script("")
+    if len(parts) != 3:
+        return None
+    _, conversion, view = parts
+    if conversion != "displayViewTransform" or view in ("Un-tone-mapped", "Raw"):
+        return "none"
+    return "aces" if view.upper().startswith("ACES") else view
+
+
+def set_tone_mapping(value: Any) -> str:
+    """Put the ACES view, no view or a named one on saved pictures; returns what it changed, "" for nothing."""
+    from ...core.maxscript import safe_string
+
+    if not isinstance(value, str) or not value:
+        fail("BAD_PARAM", 'tone_mapping is "aces", "none" or the name of a view of the color configuration.')
+    wanted = value.lower()
+    now = tone_mapping_now()
+    if now is None:
+        fail("UNSUPPORTED", "tone_mapping needs 3ds Max 2025 or later: with OCIO on, 2024 reads textures wrongly and "
+             "brightens the picture.")
+    if now.lower() == wanted:
+        return ""
+    pattern = {"aces": "ACES*SDR*", "none": "Un-tone-mapped"}.get(wanted, safe_string(value))
+    # Color values keep their meaning: the space they are rendered in stays the one it was.
+    parts = _view_script(
+        'local space = m.RenderingColorSpace, was = m.Mode; '
+        'fn views m = (local all = m.GetDisplayList(); if all.count == 0 then #() else ('
+        'local display = if (findItem all "sRGB") > 0 then "sRGB" else all[1]; '
+        f'for n in (m.GetViewList display) where matchPattern n pattern:"{pattern}" collect #(display, n))); '
+        'local found = if (matchPattern (was as string) pattern:"OCIO*") then (views m) else #(); '
+        'if found.count == 0 do (m.Mode = #OCIO_Default; '
+        'if (findItem (m.GetRenderingColorSpaceList()) space) > 0 do m.RenderingColorSpace = space; found = views m; '
+        'if found.count == 0 do m.Mode = was); '
+        'if found.count > 0 do (d = found[1][1]; v = found[1][2]; '
+        'if typed then m.SetDefaultOutputConversion #DisplayViewTransform colorSpace:&c display:&d viewTransform:&v fileType:#GammaEncoded '
+        'else m.SetDefaultOutputConversion #DisplayViewTransform colorSpace:&c display:&d viewTransform:&v); ')
+    after = tone_mapping_now()
+    if after is None or after.lower() != wanted:
+        fail("BAD_PARAM", f"The color configuration has no view {value!r}; the scene keeps {now!r}.")
+    return (f"saved pictures go through the {parts[2]} view (3ds Max's color management, {parts[0]}; rendering space "
+            "unchanged). This is a setting of the scene and not undoable"
+            + ("" if wanted == "none" else "; tone_mapping=\"none\" takes the view off"))
 
 
 def _matches_name(pattern: str, name: str) -> bool:
@@ -1379,6 +1589,9 @@ def summarize(kind: str, name: str | None, fields: dict[str, Any], matrix: Any =
         out["position"] = _round(position)
         if aim == "-z":
             out["direction"] = _round([-x for x in matrix[2]])
+            roll = roll_of(matrix) if kind == "camera" else None
+            if roll and abs(roll) > .005:
+                out["roll"] = _round(roll)
         elif aim == "from_position" and any(abs(x) > 1e-9 for x in position):
             # It shines at the world origin from where it stands.
             travel = _normalize([-x for x in position], "position")
@@ -1431,6 +1644,10 @@ def _decode_setting(binding: dict[str, Any] | None, value: Any) -> Any:
         scale = binding.get("scale")
         if scale:
             value = value / float(scale)
+        named = [name for name, number in (binding.get("values") or {}).items() if number == value]
+        value = named[0] if named else value
+    if binding is not None and binding.get("invert") and type(value) is bool:
+        value = not value
     return _round(value)
 
 
@@ -1488,18 +1705,12 @@ def describe() -> dict[str, Any]:
     if preset.get("notes"):
         out["notes"] = list(preset["notes"])
     schemas = Schemas()
-    bound = preset.get("settings") or {}
-    if bound:
-        names = sorted({presets.binding_of(b)["param"] for b in bound.values()} |
-                       {n for b in bound.values() for n in (presets.binding_of(b).get("with") or {})})
-        state = _inspect({"root": "renderer"}, names)
-        current = {}
-        for name, raw in bound.items():
-            binding = presets.binding_of(raw)
-            active = all(_same(state["values"].get(k), v) for k, v in (binding.get("with") or {}).items())
-            if active and binding["param"] in state["values"]:
-                current[name] = _decode_setting(binding, state["values"][binding["param"]])
-        out["current_settings"] = current
+    current = _read_settings(preset, preset.get("settings") or {}, active_only=True)
+    view = tone_mapping_now()
+    if view is not None:
+        out["settings"] = sorted([*out["settings"], "tone_mapping"])
+        current["tone_mapping"] = view
+    out["current_settings"] = current
     nodes = scene_nodes()
     listed = [recognize(preset, node, schemas, ctx.get("environment")) for node in nodes[:MAX_LISTED]]
     out["lights"] = [entry for entry, node in zip(listed, nodes) if node["super"] == "light"]
@@ -1598,10 +1809,11 @@ def _asked_items(lights: Any, sun: Any, environment: Any, camera: Any) -> list[t
     """(slot, kind, spec, index) for everything a call creates or updates, in report order."""
     asked: list[tuple[str, str, Any, int]] = []
     for index, spec in enumerate(lights or []):
-        kind = (spec or {}).get("kind") if isinstance(spec, dict) else None
-        if not isinstance(kind, str):
-            fail("BAD_PARAM", "Each light needs a kind, e.g. {'kind': 'sphere', 'radius': 5, ...}.")
-        asked.append(("lights", kind, spec, index))
+        kind = light_kind(spec.get("kind")) if isinstance(spec, dict) else None
+        if kind is not None and not isinstance(kind, str) or not kind and not (isinstance(spec, dict) and spec.get("name")):
+            fail("BAD_PARAM", "Each light needs a kind, e.g. {'kind': 'sphere', 'radius': 5, ...}; one that exists "
+                 "keeps its own when only its name is given.")
+        asked.append(("lights", kind or "", spec, index))
     for slot, spec, default_kind in (("sun", sun, "sun"), ("environment", environment, "hdri"), ("camera", camera, "camera")):
         if spec is not None:
             asked.append((slot, (spec.get("kind") if isinstance(spec, dict) else None) or default_kind, spec, 0))
@@ -1629,7 +1841,8 @@ def apply(*, renderer: str = "", quality: str = "", settings: dict[str, Any] | N
     for _, kind, spec, _ in asked:
         if not isinstance(spec, dict):
             fail("BAD_PARAM", f"A {kind} is described by a dict of fields.")
-        recipe_of(preset, kind)
+        if kind:
+            recipe_of(preset, kind)
     distance_scale(distance_unit, ctx)
 
     replaced: dict[str, Any] | None = None
@@ -1782,6 +1995,11 @@ def _apply(ctx: dict[str, Any], preset: dict[str, Any], quality: str, settings: 
     if quality:
         wanted_settings.update((preset.get("quality") or {})[quality])
     wanted_settings.update(settings or {})
+    tone = wanted_settings.pop("tone_mapping", None)
+    if tone is not None:
+        # Not part of the patch, so a call that fails must not have changed it: refused here, set at the end.
+        if not isinstance(tone, str) or not tone or tone_mapping_now() is None:
+            set_tone_mapping(tone)
 
     slots: list[str] = []  # where each item is reported, in the order they were added
     for slot, kind, spec, index in asked:
@@ -1807,6 +2025,7 @@ def _apply(ctx: dict[str, Any], preset: dict[str, Any], quality: str, settings: 
                     out.setdefault("lights", []).append(entry)
                 else:
                     out[slot] = entry
+        _tone(out, tone, alone=not (asked or written))
         return out
     applied = api.native("native:plugin_patch", compiler.plan.payload()) if not compiler.plan.empty else {}
     # The patch is committed from here on: nothing below may fail the call, or it would report a
@@ -1851,19 +2070,11 @@ def _apply(ctx: dict[str, Any], preset: dict[str, Any], quality: str, settings: 
         else:
             out[slot] = entry
     if written:
-        bound = preset.get("settings") or {}
-        names = sorted({presets.binding_of(bound[n])["param"] if n in bound else n for n in wanted_settings})
         try:
-            state = _inspect({"root": "renderer"}, names)
-            out["settings"] = {
-                name: _decode_setting(
-                    presets.binding_of(bound[name]) if name in bound else None,
-                    state["values"].get(presets.binding_of(bound[name])["param"] if name in bound else name),
-                )
-                for name in sorted(wanted_settings)
-            }
+            out["settings"] = _read_settings(preset, wanted_settings)
         except Exception as exc:  # noqa: BLE001 - the change is committed; only this report failed
             out["settings"] = {"committed": True, "read_error": str(exc)}
+    _tone(out, tone)
     out["undo"] = ("two steps: the objects and settings, then the exposure control"
                    if exposure_step and not compiler.plan.empty else "one step")
     return out
@@ -1871,10 +2082,61 @@ def _apply(ctx: dict[str, Any], preset: dict[str, Any], quality: str, settings: 
 
 # ── Rendering ────────────────────────────────────────────────────
 
+def _tone(out: dict[str, Any], tone: Any, alone: bool = False) -> None:
+    """Set the tone mapping a call asked for, once the rest of it is in the scene."""
+    if tone is None:
+        return
+    try:
+        did = set_tone_mapping(tone)
+    except Exception as exc:  # noqa: BLE001 - the rest of the call is committed, so it is no failure of the call
+        if alone:
+            raise
+        out["tone_mapping"] = {"error": str(exc)}
+        return
+    out["tone_mapping"] = {"view": tone_mapping_now(), **({"note": did} if did else {"unchanged": True})}
+
+
 def render_dir() -> Path:
     folder = Path(tempfile.gettempdir()) / "3dsmax-mcp" / "renders"
     folder.mkdir(parents=True, exist_ok=True)
     return folder
+
+
+def _all_black(file: str) -> bool:
+    """Whether a picture Pillow reads has nothing in it."""
+    try:
+        from PIL import Image
+
+        with Image.open(file) as picture:
+            return max(high for _low, high in picture.convert("RGB").getextrema()) <= 1
+    except Exception:  # an EXR, or no Pillow here
+        return False
+
+
+def _script_time() -> float | None:
+    """Seconds a render may take before the script that asks for it runs out of time; None outside a script."""
+    from ...mx import _runtime
+
+    run = getattr(_runtime._local, "run", None)
+    if run is None or run.deadline is None:
+        return None
+    left = run.deadline - time.monotonic()
+    return max(1.0, left - min(5.0, left / 10))  # stopping takes the renderer a moment too
+
+
+def _stopped(result: dict[str, Any], by_script: bool) -> str:
+    """What to say of a render that was ended before it was finished."""
+    after = f"after {result.get('seconds', 0):g} s"
+    if result.get("why") != "time_limit":
+        text = f"The render was cancelled {after}."
+    elif by_script:
+        text = f"The render was stopped {after}: the time of the script that started it (timeout_s) was running out."
+    else:
+        text = f"The render was stopped {after}, at its time_limit of {result.get('time_limit', 0):g} s."
+    if not result.get("file"):
+        return text + " There is no picture of it."
+    return text + (" The file is all black: nothing was drawn yet." if _all_black(result["file"])
+                   else " The file is the picture so far.")
 
 
 def render(spec: Any, job: str = "") -> dict[str, Any]:
@@ -1885,14 +2147,23 @@ def render(spec: Any, job: str = "") -> dict[str, Any]:
         outcome = jobs.resume(client, "render_setup", job, wait_seconds=jobs.MAX_WAIT_SECONDS)
     else:
         spec = {} if spec is True else dict(spec)
-        unknown = set(spec) - {"camera", "size", "output", "frame", "wait_seconds"}
+        unknown = set(spec) - {"camera", "size", "output", "frame", "time_limit", "wait_seconds"}
         if unknown:
-            fail("BAD_PARAM", f"render takes camera, size, output, frame and wait_seconds, not {', '.join(sorted(unknown))}.")
+            fail("BAD_PARAM", "render takes camera, size, output, frame, time_limit and wait_seconds, "
+                              f"not {', '.join(sorted(unknown))}.")
         size = spec.get("size") or [1280, 720]
         if (not isinstance(size, (list, tuple)) or len(size) != 2
                 or not all(isinstance(x, int) and not isinstance(x, bool) and x > 0 for x in size)):
             fail("BAD_PARAM", "size is [width, height] in pixels.")
-        output = spec.get("output") or str(render_dir() / f"render_{time.strftime('%Y%m%d_%H%M%S')}_{os.getpid()}.jpg")
+        limit, script_time = spec.get("time_limit"), _script_time()
+        if limit is not None and (isinstance(limit, bool) or not isinstance(limit, (int, float))
+                                  or not math.isfinite(limit) or limit <= 0):
+            fail("BAD_PARAM", "time_limit is a number of seconds above 0.")
+        by_script = script_time is not None and (limit is None or script_time < limit)
+        if by_script:
+            limit = script_time
+        output = spec.get("output") or str(
+            render_dir() / f"render_{time.strftime('%Y%m%d_%H%M%S')}_{os.getpid()}_{uuid4().hex[:8]}.jpg")
         Path(output).parent.mkdir(parents=True, exist_ok=True)
         payload: dict[str, Any] = {"width": size[0], "height": size[1], "output_path": str(output).replace("\\", "/")}
         camera = spec.get("camera")
@@ -1900,9 +2171,21 @@ def render(spec: Any, job: str = "") -> dict[str, Any]:
             payload["camera"] = camera if isinstance(camera, (str, dict, int)) else getattr(camera, "name", str(camera))
         if spec.get("frame") is not None:
             payload["frame"] = int(spec["frame"])
+        if limit is not None:
+            payload["time_limit"] = limit
+        preset = preset_of(context().get("renderer")) or {}
+        changed, rendered = [], None
+        if preset.get("textures"):
+            during, changed, rendered = textures.refresh(client, preset["textures"])
+            if during:
+                payload["during"] = during
         outcome = jobs.start(client, "render_setup", "native:render_scene", payload,
-                             wait_seconds=float(spec.get("wait_seconds", jobs.MAX_WAIT_SECONDS)), timeout=3600,
-                             context={"output": payload["output_path"]})
+                             wait_seconds=float(spec.get("wait_seconds", jobs.MAX_WAIT_SECONDS)),
+                             timeout=max(3600, (limit or 0) + 60),
+                             context={"output": payload["output_path"], "changed": changed, "limit": limit,
+                                      "by_script": by_script})
+        if rendered is not None:
+            rendered()
     if outcome.running:
         return {**outcome.running, "hint": f"Still rendering. Call render_setup(job='{outcome.running['job']}') to wait "
                                            "again; never start the render a second time."}
@@ -1910,9 +2193,26 @@ def render(spec: Any, job: str = "") -> dict[str, Any]:
 
     result = outcome.response.get("result", {})
     result = _json.loads(result) if isinstance(result, str) else dict(result)
-    file = result.pop("outputFile", None) or outcome.context.get("output")
+    output, limit, notes = outcome.context.get("output"), outcome.context.get("limit"), []
+    file = result.pop("outputFile", None)
+    if "seconds" not in result:  # a bridge from before time_limit: it names the path even with no file there
+        file = file or output
     if file:
         result["file"] = file
-        if not Path(file).is_file():
-            result["warning"] = "The renderer reported success but wrote no file at this path."
+    if result.get("status") == "stopped":
+        result["warning"] = _stopped(result, bool(outcome.context.get("by_script")))
+    elif not file or not Path(file).is_file():
+        result["warning"] = f"The renderer reported success but wrote no file at {output}."
+    elif _all_black(file):
+        result["warning"] = ("Every pixel of the picture is black: nothing lights what this camera sees, or the renderer "
+                             "stopped on an error, which it writes to its log or message window.")
+    if limit and result.get("status") == "rendered" and result.get("seconds", 0) > limit + 1:
+        notes.append(f"The render was told to stop after {limit:g} s, but this renderer went on to the end.")
+    changed = outcome.context.get("changed")
+    if changed:
+        names = sorted(os.path.basename(path) for path in changed)
+        notes.append(f"{', '.join(names[:6])}{f' and {len(names) - 6} more' if len(names) > 6 else ''} changed on disk "
+                     "since the renderer read them; this render read them again.")
+    if notes:
+        result["note"] = " ".join(notes)
     return result

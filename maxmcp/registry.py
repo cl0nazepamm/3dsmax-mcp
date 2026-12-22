@@ -3,10 +3,9 @@
 maxmcp/tools holds one folder per subject. In each, the modules without a leading
 underscore declare tools with @mcp.tool(), the underscore modules are their private
 helpers, and the docstring of __init__.py describes the group. Scripts call every tool as
-mx.tools.<name>(**arguments); which of them MCP clients also list is the tool profile's
-choice (maxmcp/profiles.py), by default run_python and the instance routing tools. The
-MCP server process and maxmcp.inmax inside 3ds Max each hold one ToolRegistry, so a call
-is validated and wrapped the same way in both.
+mx.tools.<name>(**arguments); MCP clients list only run_python and the instance routing
+tools. The MCP server process and maxmcp.inmax inside 3ds Max each hold one ToolRegistry,
+so a call is validated and wrapped the same way in both.
 """
 
 from __future__ import annotations
@@ -76,14 +75,6 @@ def summary_line(doc: str) -> str:
     return next((line.strip() for line in doc.splitlines() if line.strip()), "")
 
 
-_WORD = re.compile(r"[a-z0-9]+")
-_STOP_WORDS = frozenset("a an and as at by for from in into is it of on or the to with 3ds max tool tools".split())
-
-
-def _search_words(text: str) -> set[str]:
-    """Lowercase search terms with stop words dropped and a plural 's' trimmed."""
-    words = (word[:-1] if len(word) > 3 and word.endswith("s") else word for word in _WORD.findall(text.lower()))
-    return {word for word in words if word not in _STOP_WORDS}
 
 
 _TYPE_NAMES = {"string": "str", "integer": "int", "number": "float", "boolean": "bool", "null": "None"}
@@ -231,6 +222,8 @@ class ToolRegistry:
         self._docs: dict[str, str] = {}
         self._groups: dict[str, tuple[str, tuple[str, ...]]] = {}
         self._wrapped: dict[str, Callable[..., dict[str, Any]]] = {}
+        self._signatures: dict[str, inspect.Signature] = {}
+        self._described: dict[str, tuple[str, str, inspect.Signature]] = {}
         self._lock = threading.RLock()
 
     def add(self, fn: Callable[..., Any], name: str | None = None) -> Callable[..., Any]:
@@ -286,26 +279,18 @@ class ToolRegistry:
         self.index
         return summary_line(self._docs.get(name, ""))
 
+    def doc(self, name: str) -> str:
+        """A tool's whole manual, read from source."""
+        self.index
+        return self._docs.get(name, "")
+
     def search(self, query: str) -> list[str]:
         """Tool names ranked by how well their name, manual and group match the words of `query`."""
-        terms = _search_words(query)
-        scored: list[tuple[int, str]] = []
-        for group, (description, names) in self.groups().items():
-            group_words = _search_words(f"{group.replace('_', ' ')} {description}")
-            for name in names:
-                name_words = _search_words(name.replace("_", " "))
-                doc_words = _search_words(self._docs[name])
-                score = 0
-                for term in terms:
-                    if term in name_words:
-                        score += 4
-                    elif len(term) >= 4 and any(
-                            word.startswith(term) or term.startswith(word) for word in name_words if len(word) >= 4):
-                        score += 2
-                    score += (term in doc_words) + (term in group_words)
-                if score:
-                    scored.append((-score, name))
-        return [name for _, name in sorted(scored)]
+        from .mx._search import search
+
+        entries = [(name, self.summary(name), f"{group.replace('_', ' ')} {self.doc(name)}", "tool")
+                   for group, (_, names) in self.groups().items() for name in names]
+        return [name for name, _ in search(query, entries)]
 
     def function(self, name: str) -> Callable[..., Any] | None:
         """The tool's own function, importing its module if this is its first use."""
@@ -345,12 +330,26 @@ class ToolRegistry:
 
     __call__ = call
 
+    def signature(self, name: str) -> inspect.Signature | None:
+        """One tool's Python signature, or None for an unknown name; every call asks for it."""
+        if name not in self._signatures:
+            fn = self.function(name)
+            if fn is None:
+                return None
+            self._signatures[name] = inspect.signature(fn)
+        return self._signatures[name]
+
     def describe(self, name: str) -> tuple[str, str, inspect.Signature] | None:
-        """(signature text, manual, Python signature) of one tool, or None for an unknown name."""
-        fn = self.function(name)
-        if fn is None:
-            return None
-        return signature_text(fn), inspect.getdoc(fn) or "", inspect.signature(fn)
+        """(signature text, manual, Python signature) of one tool, or None for an unknown name.
+
+        Kept once made: every mx.tools.<name> asks for it, and the signature text takes 20 ms.
+        """
+        if name not in self._described:
+            fn = self.function(name)
+            if fn is None:
+                return None
+            self._described[name] = signature_text(fn), inspect.getdoc(fn) or "", inspect.signature(fn)
+        return self._described[name]
 
     def names(self) -> list[str]:
         return sorted(self.index)

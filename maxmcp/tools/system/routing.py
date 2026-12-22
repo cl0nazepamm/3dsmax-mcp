@@ -1,4 +1,4 @@
-"""Process-local Max instance selection, available in every tool profile.
+"""Process-local Max instance selection: the four tools MCP clients list beside run_python.
 
 The selection belongs to the MCP server process, not to a chat session. When the client app
 routes several sessions to one server process, they share it: one session's select or

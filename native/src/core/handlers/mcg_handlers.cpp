@@ -1,4 +1,5 @@
 #include "mcp_bridge/native_handlers.h"
+#include "mcp_bridge/script_hold.h"
 #include "mcp_bridge/handler_helpers.h"
 #include "mcp_bridge/core_bridge.h"
 
@@ -428,7 +429,7 @@ std::string NativeHandlers::MCGApplyModifier(const std::string& params, MCPBridg
         }
 
         created->NotifyDependents(FOREVER, PART_ALL, REFMSG_CHANGE);
-        interfacePtr->RedrawViews(time);
+        ScriptHold::Redraw(time);
         json result = ModifierProof(target, created, modifierIndex, actualGraphPath, time);
         result["message"] = "Applied compiled MCG modifier with validated node references";
         result["assigned"] = assigned;
@@ -468,7 +469,7 @@ std::string NativeHandlers::MCGSetNodeParameter(const std::string& params, MCPBr
             ThrowMCG("MCG_PARAMETER_SET_FAILED", "3ds Max rejected MCG node parameter: " + parameter.name);
         }
         modifier->NotifyDependents(FOREVER, PART_ALL, REFMSG_CHANGE);
-        interfacePtr->RedrawViews(time);
+        ScriptHold::Redraw(time);
         json result = ModifierProof(target, modifier, modifierIndex, ReadPluginGraph(modifier), time);
         result["message"] = "Updated validated MCG node parameter";
         result["updated"] = {{"parameter", parameter.name}, {"source", NodeIdentityJson(source)}};

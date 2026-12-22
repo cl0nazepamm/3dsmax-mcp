@@ -1,0 +1,1971 @@
+{
+ "": "3ds Max for agents, bound from the SDK: the scene's nodes, parameters, modifiers, materials and animation, and modeling, viewport, file and plugin work on them. Lights, cameras and renders are mx.render_setup, the same on every renderer.",
+ "Action": {
+  "bases": [],
+  "doc": "An action item (menu command, shortcut target): text, description, run().",
+  "members": {
+   "category": {
+    "doc": "Category text, as the Customize User Interface dialog groups it.",
+    "settable": false,
+    "type": "str"
+   },
+   "description": {
+    "doc": "Description text, as the Customize User Interface dialog shows it.",
+    "settable": false,
+    "type": "str"
+   },
+   "id": {
+    "doc": "The action's command ID within its table.",
+    "settable": false,
+    "type": "int"
+   },
+   "macro": {
+    "doc": "The macroscript it runs, or None.",
+    "settable": false,
+    "type": "_mx.Macro | None"
+   },
+   "run": "run(self) -> None\n\nRun it, like actionMan.executeAction.",
+   "table": {
+    "doc": "The ActionTable it belongs to.",
+    "settable": false,
+    "type": "_mx.ActionTable"
+   },
+   "text": {
+    "doc": "Menu text.",
+    "settable": false,
+    "type": "str"
+   }
+  }
+ },
+ "ActionTable": {
+  "bases": [],
+  "doc": "An action table: name, id, actions(pattern).",
+  "members": {
+   "__len__": "__len__(self) -> int",
+   "actions": "actions(self, pattern: str | None = None) -> list[_mx.Action]\n\nIts actions, by wildcard menu text, description or category.",
+   "context_id": {
+    "doc": "The ActionContextId the table belongs to.",
+    "settable": false,
+    "type": "int"
+   },
+   "id": {
+    "doc": "The table's ActionTableId.",
+    "settable": false,
+    "type": "int"
+   },
+   "name": {
+    "doc": "The table's name, as action_tables(pattern) matches it.",
+    "settable": false,
+    "type": "str"
+   }
+  }
+ },
+ "ActionTables": {
+  "bases": [],
+  "doc": "The action tables 3ds Max has registered: action_tables['Main UI'] by name, action_tables('Main*') by wildcard. actions() searches the actions of all of them.",
+  "members": {
+   "__call__": "__call__(self, pattern: str | None = None) -> list[_mx.ActionTable]\n\nAction tables by wildcard name: action_tables('Main*').",
+   "__contains__": "__contains__(self, key: object | None) -> bool",
+   "__getitem__": "__getitem__(self, key: str) -> _mx.ActionTable",
+   "__iter__": "__iter__(self) -> collections.abc.Iterator",
+   "__len__": "__len__(self) -> int",
+   "get": "get(self, key: str) -> _mx.ActionTable | None\n\nThe item [key] gives, or None when there is none; a key several items share is still Ambiguous."
+  }
+ },
+ "AgentViewport": {
+  "bases": [
+   "Viewport"
+  ],
+  "doc": "The agent's floating AGENT VIEWPORT: navigate, pick and capture without touching the user's views.",
+  "members": {
+   "capture": "capture(self, crop: tuple[int, int, int, int] | None = None, method: str = 'auto', max_width: int = 1600, max_height: int = 0) -> _mx.Capture\n\nSave this view, or the VFB its V-Ray/Corona preview renders into, to an image; crop=(x, y, w, h) in VFB client pixels.",
+   "frame": "frame(self, nodes: _mx.Node | str | collections.abc.Sequence[_mx.Node | str] | None = None, padding: float = 1.15) -> None\n\nFit nodes and their descendants (default: visible geometry, or the lights and cameras of a rig-only scene).",
+   "minimize": "minimize(self) -> None\n\nPark the window; restore() it before navigating or capturing.",
+   "orbit": "orbit(self, yaw: float = 0.0, pitch: float = 0.0) -> None\n\nOrbit the target by yaw and pitch degrees: orbit(30, 10).",
+   "pan": "pan(self, x: float = 0.0, y: float = 0.0) -> None\n\nMove the view and its target by x, y scene units in the view plane.",
+   "pick": "pick(self, x: float, y: float, capture: _mx.Capture | None = None) -> _mx.Hit | None\n\nThe nearest surface under image point x, y (0-1 from the top-left) as a Hit, or None; capture refuses a view that changed since: pick(0.5, 0.4, cap).",
+   "project": "project(self, points: collections.abc.Sequence[_mx.Point3], capture: _mx.Capture | None = None) -> list[tuple[float, float, float] | None]\n\nImage positions (x, y, depth) of world points, x and y 0-1 from the top-left as pick takes them; None behind the eye; no occlusion test: project([(0, 0, 50)], cap).",
+   "ray": "ray(self, x: float, y: float, capture: _mx.Capture | None = None) -> tuple[_mx.Point3, _mx.Point3]\n\nWorld ray (origin, direction) through image point x, y (0-1 from the top-left).",
+   "release": "release(self) -> None\n\nStop any preview, hide the window and give the panel back; agent_viewport() opens it again.",
+   "render": "render(self, mode: str) -> None\n\nInteractive preview here: arnold (Arnold's GPU viewport renderer), octane_vfb, vray_ipr, vray_vfb, corona_vfb, or shaded to stop; previews are progressive and block pick/ray/project until shaded: render('arnold').",
+   "render_mode": {
+    "doc": "The preview: shaded, arnold, octane_vfb, vray_ipr, vray_vfb or corona_vfb.",
+    "settable": false,
+    "type": "str"
+   },
+   "restore": "restore(self) -> None\n\nShow the minimized window again and redraw it.",
+   "window_state": {
+    "doc": "visible, minimized, hidden, offscreen, unavailable, or closed once released.",
+    "settable": false,
+    "type": "str"
+   },
+   "zoom": "zoom(self, factor: float) -> None\n\nMove toward the target (factor < 1) or away (> 1); orthographic views scale."
+  }
+ },
+ "Ambiguous": {
+  "bases": [
+   "MaxError"
+  ],
+  "doc": "A name matches several nodes or classes; pass a handle.",
+  "members": {}
+ },
+ "AnimateMode": {
+  "bases": [],
+  "doc": "What animate(on) returns: inside `with sdk.animate():`, edits set keys (Auto Key); animate(False) turns keying off for the block. The mode before the block comes back after it.",
+  "members": {}
+ },
+ "AtTime": {
+  "bases": [],
+  "doc": "What at(frame) returns: inside `with sdk.at(10):`, reads and edits happen at that frame instead of the time slider's.",
+  "members": {}
+ },
+ "BUILD": {
+  "value": "str"
+ },
+ "BadParam": {
+  "bases": [
+   "MaxError"
+  ],
+  "doc": "A value has the wrong type or 3ds Max refused it.",
+  "members": {}
+ },
+ "Boolean": {
+  "bases": [
+   "Modifier"
+  ],
+  "doc": "A Boolean modifier (BooleanMod), a Modifier with an operand stack: b.operands, b.set_operand(2, operation='union').",
+  "members": {
+   "extract_operand": "extract_operand(self, index: int) -> _mx.Node\n\nCopy operand `index` back out as a new scene node and return it; the operand stays.",
+   "operands": {
+    "doc": "Operands in stack order (the base object left out); index is what set_operand and friends take.",
+    "settable": false,
+    "type": "list[_mx.Operand]"
+   },
+   "remove_operand": "remove_operand(self, index: int) -> None\n\nDelete operand `index` from the stack; later indices shift down.",
+   "set_operand": "set_operand(self, index: int, *, operation: str | None = None, option: str | None = None, name: str | None = None, disabled: bool | None = None) -> None\n\nRetune operand `index`: b.set_operand(2, operation='union', option='imprint', name='Door', disabled=False)."
+  }
+ },
+ "Box": {
+  "bases": [],
+  "doc": "An axis-aligned box as (min, max), two Point3: node.bbox. It is a tuple, so low, high = node.bbox unpacks it.",
+  "members": {
+   "center": {
+    "doc": "The middle of the box.",
+    "settable": false,
+    "type": "_mx.Point3"
+   },
+   "contains": "contains(self, point: _mx.Point3) -> bool\n\nWhether a point lies inside the box or on its faces.",
+   "max": {
+    "doc": "The corner with the largest x, y and z.",
+    "settable": false,
+    "type": "_mx.Point3"
+   },
+   "min": {
+    "doc": "The corner with the smallest x, y and z.",
+    "settable": false,
+    "type": "_mx.Point3"
+   },
+   "size": {
+    "doc": "Its extent along x, y and z.",
+    "settable": false,
+    "type": "_mx.Point3"
+   }
+  }
+ },
+ "Capture": {
+  "bases": [],
+  "doc": "A saved image: open(capture.path) or os.fspath(capture); width, height, and what it shows.",
+  "members": {
+   "frames": {
+    "doc": "The frames of a capture_frames strip, else [].",
+    "settable": false,
+    "type": "list[int]"
+   },
+   "grid": {
+    "doc": "(columns, rows) of the tiles.",
+    "settable": false,
+    "type": "tuple[int, int]"
+   },
+   "height": {
+    "doc": "Image height in pixels.",
+    "settable": false,
+    "type": "int"
+   },
+   "nodes": {
+    "doc": "capture_isolated: the instances shown, the captured hierarchy's top node first.",
+    "settable": false,
+    "type": "list[_mx.Node]"
+   },
+   "path": {
+    "doc": "The image file: PNG, or JPEG from capture_screen.",
+    "settable": false,
+    "type": "str"
+   },
+   "source": {
+    "doc": "What it shows: 'agent', 'active', or the capture_screen target.",
+    "settable": false,
+    "type": "str"
+   },
+   "views": {
+    "doc": "The tiles' views in order: names or (x, y, z) directions; [] for one plain view.",
+    "settable": false,
+    "type": "list[str | _mx.Point3]"
+   },
+   "width": {
+    "doc": "Image width in pixels.",
+    "settable": false,
+    "type": "int"
+   }
+  }
+ },
+ "Change": {
+  "bases": [],
+  "doc": "A journal entry (a snapshot): seq, scene_seq, type ('added', 'name_changed', 'deleted', ...), node, name (when it happened), details.",
+  "members": {
+   "details": {
+    "doc": "What else the event recorded, as a dict, or None: a 'scene_patch' event holds operation_count, changed_count and handles, a 'plugin_patch' event created and properties (counts), an 'assign_renderer' event renderer.",
+    "settable": false,
+    "type": "dict[str, int | str | list[int]] | None"
+   },
+   "name": {
+    "doc": "The node's name when it happened; '' for an event without a node.",
+    "settable": false,
+    "type": "str"
+   },
+   "node": {
+    "doc": "The node the event is about, or None; a deleted node's raises NotFound when used.",
+    "settable": false,
+    "type": "_mx.Node | None"
+   },
+   "scene_seq": {
+    "doc": "The scene's edit count once this event had happened.",
+    "settable": false,
+    "type": "int"
+   },
+   "seq": {
+    "doc": "The event's number in the journal; pass a Mark or this to changes(since).",
+    "settable": false,
+    "type": "int"
+   },
+   "type": {
+    "doc": "What happened: 'added', 'deleted', 'name_changed', 'selection_changed', ...",
+    "settable": false,
+    "type": "str"
+   }
+  }
+ },
+ "ClassInfo": {
+  "bases": [],
+  "doc": "A plugin class: name, kind, plugin, describe(), interfaces, schema(), nodes.",
+  "members": {
+   "category": {
+    "doc": "Create-panel category.",
+    "settable": false,
+    "type": "str"
+   },
+   "class_id": {
+    "doc": "Class_ID as (a, b), like MAXScript's classID.",
+    "settable": false,
+    "type": "tuple[int, int]"
+   },
+   "creatable": {
+    "doc": "Whether scripts can create it (public and not marked no-create).",
+    "settable": false,
+    "type": "bool"
+   },
+   "describe": "describe(self) -> list[str]\n\nHeader plus one line per parameter with its default, range, {named choices}, \"UI label\" and +anim (MAXScript units); subanims (gizmo, center) and MAXScript properties after, from a temporary instance.",
+   "interfaces": {
+    "doc": "Interfaces the class publishes; static ones are callable, mixins need an object.",
+    "settable": false,
+    "type": "list[_mx.Interface]"
+   },
+   "kind": {
+    "doc": "'geometry', 'modifier', 'material', ... or the MAXScript superclass name.",
+    "settable": false,
+    "type": "str"
+   },
+   "label": {
+    "doc": "Localized UI name.",
+    "settable": false,
+    "type": "str"
+   },
+   "name": {
+    "doc": "MAXScript name, as nodes.new() and classOf take it.",
+    "settable": false,
+    "type": "str"
+   },
+   "nodes": {
+    "doc": "Scene nodes whose object, modifiers, material or controllers use the class.",
+    "settable": false,
+    "type": "list[_mx.Node]"
+   },
+   "plugin": {
+    "doc": "The plugin DLL that defines the class, or None.",
+    "settable": false,
+    "type": "_mx.Plugin | None"
+   },
+   "schema": "schema(self, *fields, query: str = '', offset: int = 0, limit: int = 256) -> dict\n\nPlugin inspector metadata: property refs, labels, units, domains, coverage: schema('radius'). properties holds one dict per parameter (those named, or all; query filters by name, label or description), limit at a time from offset; total counts the matches and next_offset is None after the last. Keys: {'identity', 'properties', 'schema_version', 'coverage', 'schema_token', 'total', 'offset', 'next_offset'}.",
+   "superclass": {
+    "doc": "MAXScript superclass name: GeometryClass, Modifier, ...",
+    "settable": false,
+    "type": "str"
+   },
+   "superclass_id": {
+    "doc": "The superclass's SClass_ID, like MAXScript's superClassID.",
+    "settable": false,
+    "type": "int"
+   }
+  }
+ },
+ "Classes": {
+  "bases": [],
+  "doc": "The classes 3ds Max has registered. classes['TurboSmooth'] is one by MAXScript or UI name, and classes['Bend', 'modifier'] names the kind where several share a name; classes('*Bend*', kind='modifier') lists by wildcard name, kind and plugin file.",
+  "members": {
+   "__call__": "__call__(self, pattern: str | None = None, kind: str | None = None, plugin: str | None = None) -> list[_mx.ClassInfo]\n\nRegistered classes by wildcard name, kind and plugin file: classes('*Bend*', kind='modifier'), classes(plugin='tyFlow*').",
+   "__contains__": "__contains__(self, key: object | None) -> bool",
+   "__getitem__": "__getitem__(self, key: str | tuple[str, str]) -> _mx.ClassInfo",
+   "__iter__": "__iter__(self) -> collections.abc.Iterator",
+   "__len__": "__len__(self) -> int",
+   "get": "get(self, key: str | tuple[str, str]) -> _mx.ClassInfo | None\n\nThe item [key] gives, or None when there is none; a key several items share is still Ambiguous."
+  }
+ },
+ "Color": {
+  "bases": [],
+  "doc": "A color (r, g, b), each 0-1: layer.color. It is a tuple, and any (r, g, b) passes where a Color is asked for.",
+  "members": {
+   "b": {
+    "doc": "Blue, 0-1.",
+    "settable": false,
+    "type": "float"
+   },
+   "g": {
+    "doc": "Green, 0-1.",
+    "settable": false,
+    "type": "float"
+   },
+   "hex": {
+    "doc": "The color as '#rrggbb', each channel clipped to 0-1.",
+    "settable": false,
+    "type": "str"
+   },
+   "r": {
+    "doc": "Red, 0-1.",
+    "settable": false,
+    "type": "float"
+   }
+  }
+ },
+ "Controller": {
+  "bases": [],
+  "doc": "A track's controller: track.controller. c.params holds its parameters (Noise frequency, constraint relative, ...).",
+  "members": {
+   "add_target": "add_target(self, target: _mx.Node | _mx.Track | tuple[_mx.Track, float] | _mx.Controller | float | int | bool | str | _mx.Point3 | tuple[float, float, float, float], weight: float | None = None, frame: float | None = None, name: str | None = None) -> None\n\nAdd a target: a node with weight= (position, orientation, look-at, path constraints), with frame= (link), the attachment node, or a named input of a script (node, track, (track, offset_frames), controller, constant) or expression (track, node, number, point3): c.add_target(nodes['Ball'], weight=50).",
+   "class_info": {
+    "doc": "The object's class as a ClassInfo (a node's: its base object's): x.class_info.describe() lists what the class takes, x.class_info.plugin the DLL it comes from.",
+    "settable": false,
+    "type": "_mx.ClassInfo"
+   },
+   "class_name": {
+    "doc": "MAXScript class name: Bezier_Float, Float_Script, Position_Constraint, ...",
+    "settable": false,
+    "type": "str"
+   },
+   "exists": {
+    "doc": "False once the object is gone: deleted, or off the stack or list it was read from.",
+    "settable": false,
+    "type": "bool"
+   },
+   "expression": {
+    "doc": "Script or expression text, None for other controllers. Setting it is unchecked; track.apply_script() validates first.",
+    "settable": true,
+    "type": "str | None"
+   },
+   "handle": {
+    "doc": "The object's animatable handle. In pymxs: rt.getAnimByHandle(x.handle).",
+    "settable": false,
+    "type": "int"
+   },
+   "interface": "interface(self, name: str) -> _mx.Interface\n\nA mixin interface of the object by name: mod.interface('unwrap2').",
+   "interfaces": {
+    "doc": "Mixin interfaces the object publishes.",
+    "settable": false,
+    "type": "list[_mx.Interface]"
+   },
+   "kind": {
+    "doc": "float, point3, point4, position, rotation, scale or transform.",
+    "settable": false,
+    "type": "str"
+   },
+   "layers": {
+    "doc": "A list controller's layers, first to last; [] for other controllers.",
+    "settable": false,
+    "type": "list[_mx.Controller]"
+   },
+   "params": {
+    "doc": "The controller's parameters and MAXScript properties.",
+    "settable": false,
+    "type": "_mx.Params"
+   },
+   "references": "references(self, depth: int = 3) -> dict\n\nReference tree below the object: {'class', 'superclass', 'name', 'references': [{'index', ...}]}; 'references' holds the entries below while depth lasts and 'ref_count' their number once it runs out; 'seen' marks a target listed above, and nodes are listed, not expanded. Keys: {'class', 'superclass', 'name'?, 'index'?, 'references'?, 'ref_count'?, 'seen'?}.",
+   "targets": {
+    "doc": "Constraint targets: [(node, weight)], [(node, frame)] for a link constraint, [node] for attachment; [] for other controllers.",
+    "settable": false,
+    "type": "list[tuple[_mx.Node | None, float]] | list[tuple[_mx.Node | None, int]] | list[_mx.Node]"
+   },
+   "variables": {
+    "doc": "Script inputs [{name, kind, value, offset}] (offset in frames), or expression inputs [{name, kind}]; [] for other controllers.",
+    "settable": false,
+    "type": "list[dict[str, str | float | int | bool | _mx.Point3 | _mx.Node | _mx.Controller | None]]"
+   }
+  }
+ },
+ "Effect": {
+  "bases": [],
+  "doc": "An atmospheric or render effect: fx.active = False; fx.params.density = 20.",
+  "members": {
+   "active": {
+    "doc": "Whether the effect renders.",
+    "settable": true,
+    "type": "bool"
+   },
+   "class_info": {
+    "doc": "The object's class as a ClassInfo (a node's: its base object's): x.class_info.describe() lists what the class takes, x.class_info.plugin the DLL it comes from.",
+    "settable": false,
+    "type": "_mx.ClassInfo"
+   },
+   "class_name": {
+    "doc": "MAXScript class: VolumeFog, Blur, Lens_Effects, ...",
+    "settable": false,
+    "type": "str"
+   },
+   "delete": "delete(self) -> None\n\nRemove the effect from the scene.",
+   "exists": {
+    "doc": "False once the object is gone: deleted, or off the stack or list it was read from.",
+    "settable": false,
+    "type": "bool"
+   },
+   "handle": {
+    "doc": "The object's animatable handle. In pymxs: rt.getAnimByHandle(x.handle).",
+    "settable": false,
+    "type": "int"
+   },
+   "index": {
+    "doc": "1-based position in its list.",
+    "settable": false,
+    "type": "int"
+   },
+   "interface": "interface(self, name: str) -> _mx.Interface\n\nA mixin interface of the object by name: mod.interface('unwrap2').",
+   "interfaces": {
+    "doc": "Mixin interfaces the object publishes.",
+    "settable": false,
+    "type": "list[_mx.Interface]"
+   },
+   "kind": {
+    "doc": "'atmospheric' (Rendering > Environment) or 'render' (Rendering > Effects).",
+    "settable": false,
+    "type": "str"
+   },
+   "name": {
+    "doc": "Name in the Environment or Effects list.",
+    "settable": false,
+    "type": "str"
+   },
+   "nodes": {
+    "doc": "Gizmo nodes the effect uses (atmospheric apparatus); empty for most render effects.",
+    "settable": false,
+    "type": "list[_mx.Node]"
+   },
+   "params": {
+    "doc": "The effect's parameters.",
+    "settable": false,
+    "type": "_mx.Params"
+   },
+   "references": "references(self, depth: int = 3) -> dict\n\nReference tree below the object: {'class', 'superclass', 'name', 'references': [{'index', ...}]}; 'references' holds the entries below while depth lasts and 'ref_count' their number once it runs out; 'seen' marks a target listed above, and nodes are listed, not expanded. Keys: {'class', 'superclass', 'name'?, 'index'?, 'references'?, 'ref_count'?, 'seen'?}."
+  }
+ },
+ "Effects": {
+  "bases": [],
+  "doc": "The scene's atmospherics and render effects, atmospherics first. effects['Fog'] is one by its name in the Environment or Effects list; effects('atmospheric') lists one kind. fx.delete() removes one.",
+  "members": {
+   "__call__": "__call__(self, kind: str | None = None) -> list[_mx.Effect]\n\nAtmospherics then render effects, or one kind: effects('atmospheric').",
+   "__contains__": "__contains__(self, key: object | None) -> bool",
+   "__getitem__": "__getitem__(self, key: str) -> _mx.Effect",
+   "__iter__": "__iter__(self) -> collections.abc.Iterator",
+   "__len__": "__len__(self) -> int",
+   "get": "get(self, key: str) -> _mx.Effect | None\n\nThe item [key] gives, or None when there is none; a key several items share is still Ambiguous."
+  }
+ },
+ "Group": {
+  "bases": [
+   "Node"
+  ],
+  "doc": "A group: a Node whose members move with it. groups['Chairs'] is an existing one, groups.new(nodes) makes one.",
+  "members": {
+   "add": "add(self, nodes: _mx.Node | str | collections.abc.Sequence[_mx.Node | str]) -> None\n\nAdd nodes to the group: group.add('Lamp').",
+   "delete": "delete(self) -> None\n\nDelete the group with all its members, nested groups included; ungroup() keeps them.",
+   "members": {
+    "doc": "Member nodes; a nested group is one member, as a Group.",
+    "settable": false,
+    "type": "list[_mx.Node]"
+   },
+   "open": {
+    "doc": "Whether the group is open, so its members can be picked and edited one by one.",
+    "settable": true,
+    "type": "bool"
+   },
+   "remove": "remove(self, nodes: _mx.Node | str | collections.abc.Sequence[_mx.Node | str]) -> None\n\nTake nodes out of the group; they move to the scene root.",
+   "ungroup": "ungroup(self) -> list[_mx.Node]\n\nDissolve the group (its head is deleted); returns the former members."
+  }
+ },
+ "Groups": {
+  "bases": [],
+  "doc": "The scene's groups, nested ones included. groups['Chairs'] is one by its head's name, handle or Node; groups.new(nodes, 'Chairs') groups nodes. A group dissolves with group.ungroup() or goes, members and all, with group.delete().",
+  "members": {
+   "__call__": "__call__(self, pattern: str | None = None) -> list[_mx.Group]\n\nEvery group, or those a wildcard name matches: groups('Chair*').",
+   "__contains__": "__contains__(self, key: object | None) -> bool",
+   "__getitem__": "__getitem__(self, key: _mx.Node | str | int) -> _mx.Group",
+   "__iter__": "__iter__(self) -> collections.abc.Iterator",
+   "__len__": "__len__(self) -> int",
+   "get": "get(self, key: _mx.Node | str | int) -> _mx.Group | None\n\nThe item [key] gives, or None when there is none; a key several items share is still Ambiguous.",
+   "new": "new(self, nodes: _mx.Node | str | collections.abc.Sequence[_mx.Node | str], name: str = '') -> _mx.Group\n\nGroup nodes under a new group head: groups.new(nodes('Chair*'), 'Chairs')."
+  }
+ },
+ "Hit": {
+  "bases": [],
+  "doc": "Where a pick or raycast() met the evaluated surface (after modifiers, not the editable base): node, point, normal, distance.",
+  "members": {
+   "distance": {
+    "doc": "Distance along the ray, from the eye or raycast's origin.",
+    "settable": false,
+    "type": "float"
+   },
+   "node": {
+    "doc": "The node hit.",
+    "settable": false,
+    "type": "_mx.Node"
+   },
+   "normal": {
+    "doc": "World surface normal (x, y, z).",
+    "settable": false,
+    "type": "_mx.Point3"
+   },
+   "point": {
+    "doc": "World hit point (x, y, z).",
+    "settable": false,
+    "type": "_mx.Point3"
+   }
+  }
+ },
+ "Interface": {
+  "bases": [],
+  "doc": "A function-publishing interface: iface.fn(args) calls a function, iface.prop reads or sets a property. Arguments follow MAXScript: degrees, 1-based indices, enums by name.",
+  "members": {
+   "call": "call(self, function: str, *args, **kwargs) -> object\n\nCall a function by name: iface.call('getLayer', 1).",
+   "describe": "describe(self) -> list[str]\n\nIts properties and function signatures, one per line.",
+   "kind": {
+    "doc": "'core', 'class' (a class's static interface) or 'mixin' (on an object).",
+    "settable": false,
+    "type": "str"
+   },
+   "name": {
+    "doc": "The interface's name, as interfaces[name] takes it.",
+    "settable": false,
+    "type": "str"
+   }
+  }
+ },
+ "Interfaces": {
+  "bases": [],
+  "doc": "3ds Max's core interfaces (MAXScript's global ones). interfaces['LayerManager'] is one by name, a plugin class's static interface included; interfaces('*Layer*') lists the core ones by wildcard. An object's own interfaces are on the object: node.interfaces, mod.interface('unwrap2').",
+  "members": {
+   "__call__": "__call__(self, pattern: str | None = None) -> list[_mx.Interface]\n\nCore interfaces (MAXScript's global ones), by wildcard name: interfaces('*Layer*').",
+   "__contains__": "__contains__(self, key: object | None) -> bool",
+   "__getitem__": "__getitem__(self, key: str) -> _mx.Interface",
+   "__iter__": "__iter__(self) -> collections.abc.Iterator",
+   "__len__": "__len__(self) -> int",
+   "get": "get(self, key: str) -> _mx.Interface | None\n\nThe item [key] gives, or None when there is none; a key several items share is still Ambiguous."
+  }
+ },
+ "Key": {
+  "bases": [],
+  "doc": "A key: frame, value, in_tangent, out_tangent (a snapshot).",
+  "members": {
+   "frame": {
+    "doc": "The key's time, in frames.",
+    "settable": false,
+    "type": "float"
+   },
+   "in_tangent": {
+    "doc": "Incoming tangent type: smooth, linear, step, fast, slow, auto or custom; '' on a controller without tangents.",
+    "settable": false,
+    "type": "str"
+   },
+   "out_tangent": {
+    "doc": "Outgoing tangent type, named like in_tangent.",
+    "settable": false,
+    "type": "str"
+   },
+   "value": {
+    "doc": "The key's value, as the track's value() gives it at the key: a number, a Point3 (a rotation's Euler degrees), four Point3 rows on a transform track, None on a kind value() does not read.",
+    "settable": false,
+    "type": "float | _mx.Point3 | tuple[_mx.Point3, _mx.Point3, _mx.Point3, _mx.Point3] | None"
+   }
+  }
+ },
+ "Knot": {
+  "bases": [],
+  "doc": "A spline knot value: Knot(pos, type, in_vec, out_vec, seg), world space. Handles are absolute positions; seg is the segment leaving the knot.",
+  "members": {
+   "in_vec": {
+    "doc": "Incoming handle position; kept by bezier and bezier_corner knots, computed for the others.",
+    "settable": true,
+    "type": "_mx.Point3 | None"
+   },
+   "out_vec": {
+    "doc": "Outgoing handle position; kept by bezier and bezier_corner knots, computed for the others.",
+    "settable": true,
+    "type": "_mx.Point3 | None"
+   },
+   "pos": {
+    "doc": "World position (x, y, z).",
+    "settable": true,
+    "type": "_mx.Point3"
+   },
+   "seg": {
+    "doc": "line or curve: the segment leaving this knot; None on the last knot of an open spline.",
+    "settable": true,
+    "type": "str | None"
+   },
+   "type": {
+    "doc": "corner, smooth, bezier or bezier_corner (bounded when creating); None takes the call's default.",
+    "settable": true,
+    "type": "str | None"
+   }
+  }
+ },
+ "Layer": {
+  "bases": [],
+  "doc": "A scene layer: layer.add(nodes), layer.hidden = True, layer.parent = 'Building'.",
+  "members": {
+   "add": "add(self, nodes: _mx.Node | str | collections.abc.Sequence[_mx.Node | str]) -> None\n\nMove nodes onto this layer: layer.add(nodes('Wall*')).",
+   "all_edges": {
+    "doc": "Show every edge, hidden ones included.",
+    "settable": true,
+    "type": "bool"
+   },
+   "backface_cull": {
+    "doc": "Hide back faces in the viewports.",
+    "settable": true,
+    "type": "bool"
+   },
+   "box_mode": {
+    "doc": "Display its objects as bounding boxes.",
+    "settable": true,
+    "type": "bool"
+   },
+   "cast_shadows": {
+    "doc": "Its objects cast shadows.",
+    "settable": true,
+    "type": "bool"
+   },
+   "children": {
+    "doc": "Child layers.",
+    "settable": false,
+    "type": "list[_mx.Layer]"
+   },
+   "color": {
+    "doc": "Wire color (r, g, b), 0-1.",
+    "settable": true,
+    "type": "_mx.Color"
+   },
+   "current": {
+    "doc": "Whether new objects go on this layer; assign True to make it current.",
+    "settable": true,
+    "type": "bool"
+   },
+   "delete": "delete(self) -> None\n\nDelete the layer; it must hold no nodes and not be current.",
+   "frozen": {
+    "doc": "Frozen; a frozen parent layer also freezes it.",
+    "settable": true,
+    "type": "bool"
+   },
+   "hidden": {
+    "doc": "Hidden; a hidden parent layer also hides it.",
+    "settable": true,
+    "type": "bool"
+   },
+   "name": {
+    "doc": "The layer's name; assigning renames it (names are unique, ignoring case).",
+    "settable": true,
+    "type": "str"
+   },
+   "nodes": {
+    "doc": "Nodes on this layer, not on its child layers; selection.set(layer.nodes) selects them.",
+    "settable": false,
+    "type": "list[_mx.Node]"
+   },
+   "parent": {
+    "doc": "Parent layer or None; assign a Layer, a layer name or None (top level).",
+    "settable": true,
+    "type": "_mx.Layer | None"
+   },
+   "primary_visibility": {
+    "doc": "Visible to the camera.",
+    "settable": true,
+    "type": "bool"
+   },
+   "receive_shadows": {
+    "doc": "Its objects receive shadows.",
+    "settable": true,
+    "type": "bool"
+   },
+   "renderable": {
+    "doc": "Whether its objects render.",
+    "settable": true,
+    "type": "bool"
+   },
+   "secondary_visibility": {
+    "doc": "Visible to reflections and refractions.",
+    "settable": true,
+    "type": "bool"
+   },
+   "trajectory": {
+    "doc": "Show motion trajectories.",
+    "settable": true,
+    "type": "bool"
+   },
+   "vertex_ticks": {
+    "doc": "Show vertices as ticks.",
+    "settable": true,
+    "type": "bool"
+   },
+   "xray": {
+    "doc": "See-through display.",
+    "settable": true,
+    "type": "bool"
+   }
+  }
+ },
+ "Layers": {
+  "bases": [],
+  "doc": "The scene's layers, in the layer manager's order. layers['Walls'] is one by name, ignoring case; layers.new('Walls') makes one, layers.current is where new objects go, layers.remove(layer) deletes an empty one.",
+  "members": {
+   "__call__": "__call__(self, pattern: str | None = None) -> list[_mx.Layer]\n\nEvery layer, or those a wildcard name matches: layers('Wall*').",
+   "__contains__": "__contains__(self, key: object | None) -> bool",
+   "__getitem__": "__getitem__(self, key: str) -> _mx.Layer",
+   "__iter__": "__iter__(self) -> collections.abc.Iterator",
+   "__len__": "__len__(self) -> int",
+   "current": {
+    "doc": "The layer new objects go on; assign a Layer or a layer name: layers.current = 'Walls'.",
+    "settable": true,
+    "type": "_mx.Layer"
+   },
+   "get": "get(self, key: str) -> _mx.Layer | None\n\nThe item [key] gives, or None when there is none; a key several items share is still Ambiguous.",
+   "new": "new(self, name: str) -> _mx.Layer\n\nCreate a layer; a name already taken (ignoring case) is BadParam: layer = layers.get('Walls') or layers.new('Walls').",
+   "remove": "remove(self, layer: _mx.Layer | str) -> None\n\nDelete a layer (a Layer or its name); it must hold no nodes and not be current."
+  }
+ },
+ "LoftMesh": {
+  "bases": [],
+  "doc": "A parametric quad loft's definition, stored on its node; node.loft_mesh.update(width=20) rebuilds the cage.",
+  "members": {
+   "definition": {
+    "doc": "'sections' as written (numbers and expressions) and the 'profile_closed', 'close_path', 'caps' and 'reverse' options.",
+    "settable": false,
+    "type": "dict[str, list[list[list[float | str]]] | bool]"
+   },
+   "node": {
+    "doc": "The node that carries this loft.",
+    "settable": false,
+    "type": "_mx.Node"
+   },
+   "origin": {
+    "doc": "World point the initial sections were centered on; the cage follows the node's transform since.",
+    "settable": false,
+    "type": "_mx.Point3"
+   },
+   "parameters": {
+    "doc": "The parameters that built the current cage, or None when the cage was edited by hand (update refuses then).",
+    "settable": false,
+    "type": "dict[str, float] | None"
+   },
+   "update": "update(self, **parameters) -> dict[str, tuple[float, float]]\n\nRebuild the cage for new parameter values, keeping vertex IDs, transform, modifiers and materials; returns {name: (before, after)} of what changed."
+  }
+ },
+ "MAX_VERSION": {
+  "value": "int"
+ },
+ "Macro": {
+  "bases": [],
+  "doc": "A macroscript: name, category, tooltip, text, file, run().",
+  "members": {
+   "category": {
+    "doc": "The category it is filed under.",
+    "settable": false,
+    "type": "str"
+   },
+   "file": {
+    "doc": "Source file.",
+    "settable": false,
+    "type": "str"
+   },
+   "id": {
+    "doc": "Its ID in this 3ds Max session's macro directory.",
+    "settable": false,
+    "type": "int"
+   },
+   "name": {
+    "doc": "The macroscript's name, as macros[name] and MAXScript's macros.run take it.",
+    "settable": false,
+    "type": "str"
+   },
+   "run": "run(self) -> object\n\nRun it, like macros.run; returns its result.",
+   "text": {
+    "doc": "Button text.",
+    "settable": false,
+    "type": "str"
+   },
+   "tooltip": {
+    "doc": "Tooltip text.",
+    "settable": false,
+    "type": "str"
+   }
+  }
+ },
+ "Macros": {
+  "bases": [],
+  "doc": "The macroscripts of this 3ds Max session. macros['SmartIsolate'] is one by name, and macros['SmartIsolate', 'Tools'] names the category where several share a name; macros('*isolate*') lists by wildcard name, tooltip or button text.",
+  "members": {
+   "__call__": "__call__(self, pattern: str | None = None, category: str | None = None) -> list[_mx.Macro]\n\nMacroscripts by wildcard name, tooltip or button text and category: macros('*isolate*').",
+   "__contains__": "__contains__(self, key: object | None) -> bool",
+   "__getitem__": "__getitem__(self, key: str | tuple[str, str]) -> _mx.Macro",
+   "__iter__": "__iter__(self) -> collections.abc.Iterator",
+   "__len__": "__len__(self) -> int",
+   "get": "get(self, key: str | tuple[str, str]) -> _mx.Macro | None\n\nThe item [key] gives, or None when there is none; a key several items share is still Ambiguous."
+  }
+ },
+ "Mark": {
+  "bases": [],
+  "doc": "A point in the scene's change journal: seq counts every event, scene_seq only persistent edits.",
+  "members": {
+   "scene_seq": {
+    "doc": "Count of persistent edits only; what expected= compares.",
+    "settable": false,
+    "type": "int"
+   },
+   "seq": {
+    "doc": "Count of every journal event so far, selection changes included.",
+    "settable": false,
+    "type": "int"
+   }
+  }
+ },
+ "Material": {
+  "bases": [],
+  "doc": "A material: mat.params.base_color = (1, 0, 0); node.material = mat.",
+  "members": {
+   "class_info": {
+    "doc": "The object's class as a ClassInfo (a node's: its base object's): x.class_info.describe() lists what the class takes, x.class_info.plugin the DLL it comes from.",
+    "settable": false,
+    "type": "_mx.ClassInfo"
+   },
+   "class_name": {
+    "doc": "MAXScript class: PhysicalMaterial, Multimaterial, ...",
+    "settable": false,
+    "type": "str"
+   },
+   "exists": {
+    "doc": "False once the object is gone: deleted, or off the stack or list it was read from.",
+    "settable": false,
+    "type": "bool"
+   },
+   "handle": {
+    "doc": "The material's animatable handle. In pymxs: rt.getAnimByHandle(mat.handle).",
+    "settable": false,
+    "type": "int"
+   },
+   "interface": "interface(self, name: str) -> _mx.Interface\n\nA mixin interface of the object by name: mod.interface('unwrap2').",
+   "interfaces": {
+    "doc": "Mixin interfaces the object publishes.",
+    "settable": false,
+    "type": "list[_mx.Interface]"
+   },
+   "maps": {
+    "doc": "Map slots by parameter name: {'base_color_map': <Texmap>, 'bump_map': None, ...}; set them through params.",
+    "settable": false,
+    "type": "dict[str, _mx.Texmap | list[_mx.Texmap | None] | None]"
+   },
+   "name": {
+    "doc": "The material's name.",
+    "settable": true,
+    "type": "str"
+   },
+   "network": "network(self, depth: int = 6, max_nodes: int = 80) -> dict\n\nThe map graph: tree is lines to print (print('\\n'.join(net['tree']))), links [(parent, slot, child)], files [{'map', 'param', 'path', 'exists'}], and truncated says what was left out when complete is False. Keys: {'tree', 'links', 'files', 'issues', 'complete', 'truncated'?}.",
+   "nodes": {
+    "doc": "Scene nodes whose material is this one or contains it.",
+    "settable": false,
+    "type": "list[_mx.Node]"
+   },
+   "params": {
+    "doc": "The material's parameters.",
+    "settable": false,
+    "type": "_mx.Params"
+   },
+   "references": "references(self, depth: int = 3) -> dict\n\nReference tree below the object: {'class', 'superclass', 'name', 'references': [{'index', ...}]}; 'references' holds the entries below while depth lasts and 'ref_count' their number once it runs out; 'seen' marks a target listed above, and nodes are listed, not expanded. Keys: {'class', 'superclass', 'name'?, 'index'?, 'references'?, 'ref_count'?, 'seen'?}.",
+   "remap_files": "remap_files(self, texture_folder: str = '', path_map: dict[str, str] | None = None, allow_missing: bool = False, preview: bool = False) -> list[dict[str, _mx.Material | _mx.Texmap | str | int | bool | None]]\n\nRepoint texture files in place, by file name in texture_folder or by path_map {old path or file name: new path}; returns one {'map', 'param', 'old', 'new'} per changed file, {'map', 'param', 'tiles'} for a UDIM tile list. preview=True only plans, and adds 'exists' to each.",
+   "replace_with": "replace_with(self, new: _mx.Material, sub_materials: bool = True) -> dict\n\nPut new wherever this material is: on nodes and in sub-material slots. Keys: {'nodes', 'slots', 'skipped'}.",
+   "replicate": "replicate(self, texture_folder: str = '', path_map: dict[str, str] | None = None, name: str = '', nodes: _mx.Node | str | collections.abc.Sequence[_mx.Node | str] | None = None, allow_missing: bool = False) -> _mx.Material\n\nCopy the material, its texture files repointed to texture_folder or path_map {old path or file name: new path}, onto nodes, and return the copy: mat.replicate('D:/tex/oak', name='Oak', nodes=['Table']).",
+   "set_sub_material": "set_sub_material(self, index: int, material: _mx.Material | None) -> None\n\nPut a material (None empties) in sub-material index, as sub_materials counts: multi.set_sub_material(0, brick) sets ID 1.",
+   "sub_materials": {
+    "doc": "Sub-materials, None where empty; for a Multi/Sub-Object entry i is material ID i+1.",
+    "settable": false,
+    "type": "list[_mx.Material | None]"
+   }
+  }
+ },
+ "Materials": {
+  "bases": [],
+  "doc": "The scene's materials: those nodes wear, and those made with new(), on a node or not, until another scene is loaded. materials['Brick'] is one by name, materials('Brick*') lists by wildcard, and materials.new('PhysicalMaterial', 'Red', base_color=(0.8, 0.1, 0.1)) creates one; node.material = 'Red' puts it on a node.",
+  "members": {
+   "__call__": "__call__(self, pattern: str | None = None) -> list[_mx.Material]\n\nThe scene's materials, or those a wildcard name matches: materials('Brick*').",
+   "__contains__": "__contains__(self, key: object | None) -> bool",
+   "__getitem__": "__getitem__(self, key: str) -> _mx.Material",
+   "__iter__": "__iter__(self) -> collections.abc.Iterator",
+   "__len__": "__len__(self) -> int",
+   "get": "get(self, key: str) -> _mx.Material | None\n\nThe item [key] gives, or None when there is none; a key several items share is still Ambiguous.",
+   "new": "new(self, cls: str = 'PhysicalMaterial', name: str = '', **params) -> _mx.Material\n\nCreate a material with parameters: materials.new('PhysicalMaterial', 'Red', base_color=(0.8, 0.1, 0.1)). materials.new('Gold'), a word that is no class, is a PhysicalMaterial of that name."
+  }
+ },
+ "Matrix": {
+  "bases": [],
+  "doc": "A transform as four rows of Point3, the X, Y and Z axes then the position: node.transform. It is a tuple of its rows, and any four rows of (x, y, z) pass where a Matrix is asked for.",
+  "members": {
+   "inverse": "inverse(self) -> _mx.Matrix\n\nThe transform that undoes this one: node.transform.inverse().transform_point(p) is world point p in the node's own space. ValueError when the axes span no volume.",
+   "pos": {
+    "doc": "The position.",
+    "settable": false,
+    "type": "_mx.Point3"
+   },
+   "transform_point": "transform_point(self, point: _mx.Point3) -> _mx.Point3\n\nA point given in this transform's own space, in the space the transform is in: node.transform.transform_point((0, 0, 10)) is 10 units up the node's Z, in world space.",
+   "transform_vector": "transform_vector(self, vector: _mx.Point3) -> _mx.Point3\n\nA direction taken the same way as transform_point(), without the position.",
+   "x_axis": {
+    "doc": "The X axis: its direction, and its scale as its length.",
+    "settable": false,
+    "type": "_mx.Point3"
+   },
+   "y_axis": {
+    "doc": "The Y axis: its direction, and its scale as its length.",
+    "settable": false,
+    "type": "_mx.Point3"
+   },
+   "z_axis": {
+    "doc": "The Z axis: its direction, and its scale as its length.",
+    "settable": false,
+    "type": "_mx.Point3"
+   }
+  }
+ },
+ "MaxError": {
+  "bases": [
+   "Exception"
+  ],
+  "doc": "Base of every _mx error.",
+  "members": {}
+ },
+ "Modifier": {
+  "bases": [],
+  "doc": "A modifier on a node's stack: m.params.angle = 30, m.enabled = False.",
+  "members": {
+   "class_info": {
+    "doc": "The object's class as a ClassInfo (a node's: its base object's): x.class_info.describe() lists what the class takes, x.class_info.plugin the DLL it comes from.",
+    "settable": false,
+    "type": "_mx.ClassInfo"
+   },
+   "class_name": {
+    "doc": "MAXScript class: Bend, TurboSmooth, Edit_Poly, ...",
+    "settable": false,
+    "type": "str"
+   },
+   "delete": "delete(self) -> None\n\nRemove the modifier from the stack.",
+   "enabled": {
+    "doc": "Whether the modifier is on, in the viewports and in renders.",
+    "settable": true,
+    "type": "bool"
+   },
+   "exists": {
+    "doc": "False once the object is gone: deleted, or off the stack or list it was read from.",
+    "settable": false,
+    "type": "bool"
+   },
+   "handle": {
+    "doc": "The object's animatable handle. In pymxs: rt.getAnimByHandle(x.handle).",
+    "settable": false,
+    "type": "int"
+   },
+   "interface": "interface(self, name: str) -> _mx.Interface\n\nA mixin interface of the object by name: mod.interface('unwrap2').",
+   "interfaces": {
+    "doc": "Mixin interfaces the object publishes.",
+    "settable": false,
+    "type": "list[_mx.Interface]"
+   },
+   "name": {
+    "doc": "The modifier's name in the stack; assigning renames it.",
+    "settable": true,
+    "type": "str"
+   },
+   "node": {
+    "doc": "The node whose stack this modifier was read from; an instanced modifier is on others too.",
+    "settable": false,
+    "type": "_mx.Node"
+   },
+   "params": {
+    "doc": "The modifier's parameters.",
+    "settable": false,
+    "type": "_mx.Params"
+   },
+   "references": "references(self, depth: int = 3) -> dict\n\nReference tree below the object: {'class', 'superclass', 'name', 'references': [{'index', ...}]}; 'references' holds the entries below while depth lasts and 'ref_count' their number once it runs out; 'seen' marks a target listed above, and nodes are listed, not expanded. Keys: {'class', 'superclass', 'name'?, 'index'?, 'references'?, 'ref_count'?, 'seen'?}."
+  }
+ },
+ "Node": {
+  "bases": [],
+  "doc": "A scene node, held by handle; NotFound once deleted.",
+  "members": {
+   "add_modifier": "add_modifier(self, cls: str, name: str = '', **params) -> _mx.Modifier\n\nAdd a modifier on top of the stack: add_modifier('Bend', angle=30, direction=90).",
+   "add_spline": "add_spline(self, points: collections.abc.Sequence[_mx.Knot | _mx.Point3 | dict[str, _mx.Point3 | str | None]], closed: bool = False, knot: str = 'smooth', *, expected: str | None = None) -> _mx.Spline\n\nAdd a spline from world points, dicts or Knots, as spline() takes them, to an editable shape (a hole, another outline); returns it.",
+   "bbox": {
+    "doc": "World bounding box ((min), (max)) of the evaluated geometry, or None.",
+    "settable": false,
+    "type": "_mx.Box | None"
+   },
+   "boolean": "boolean(self, operands: _mx.Node | str | collections.abc.Sequence[_mx.Node | str] | None = None, operation: str = 'subtract', *, cutters: collections.abc.Sequence[dict[str, str | int | float | _mx.Point3]] | None = None, repeat: dict[str, int | float | str] | None = None, operations: collections.abc.Sequence[str] | None = None, option: str = '', method: str | None = None, voxel_size: float | None = None, live: bool = False, use_operand_material: bool = True, new_modifier: bool = False, modifier_name: str = '') -> _mx.Boolean\n\nCut or fuse with a Boolean modifier and return it: wall.boolean(['Door', 'Window']) subtracts both. operation: union, subtract, intersect, merge, attach, insert or split; operations overrides it per operand; option: imprint or cookie; method: mesh or openvdb (with voxel_size). Reuses the topmost Boolean unless new_modifier=True. Non-live operands are consumed: their nodes are deleted and they keep their names in the modifier; live=True keeps them in the scene, hidden. cutters are primitives built in place: [{'name': 'Hole', 'shape': 'box'|'cylinder'|'sphere', 'size': (x, y, z) or n, 'pos': bbox center, 'rot': degrees, 'operation': ..., 'segments': 4-256}] (name and size are required; cylinder size is (diameter, diameter, height), Z up); repeat={'count': 4, 'axis': 'x'|'-x'|..., 'spacing': 20} arrays them as Hole_1..Hole_4.",
+   "boolean_modifier": {
+    "doc": "The topmost Boolean modifier on the stack, or None.",
+    "settable": false,
+    "type": "_mx.Boolean | None"
+   },
+   "center": {
+    "doc": "World center of the bounding box, or None.",
+    "settable": false,
+    "type": "_mx.Point3 | None"
+   },
+   "children": {
+    "doc": "The nodes parented to this one, one level down.",
+    "settable": false,
+    "type": "list[_mx.Node]"
+   },
+   "class_info": {
+    "doc": "The object's class as a ClassInfo (a node's: its base object's): x.class_info.describe() lists what the class takes, x.class_info.plugin the DLL it comes from.",
+    "settable": false,
+    "type": "_mx.ClassInfo"
+   },
+   "class_name": {
+    "doc": "Class of the base object: Sphere, Editable_Poly, ...",
+    "settable": false,
+    "type": "str"
+   },
+   "clone": "clone(self, mode: str = 'copy', name: str = '', offset: _mx.Point3 | None = None) -> _mx.Node\n\nCopy, instance or reference the node (and its children), moved by offset.",
+   "color": {
+    "doc": "The object's viewport (wireframe) color, (r, g, b) 0-1 or '#rrggbb'; a material is what renders: node.material = '#ff0000'.",
+    "settable": true,
+    "type": "_mx.Color"
+   },
+   "conform_verts": "conform_verts(self, target: _mx.Node | str | int, indices: collections.abc.Sequence[int] | None = None, *, axes: str = 'xyz', axis: str = '', strength: float = 1.0, spline: int = 1, convert: bool = False) -> tuple[int, int]\n\nPull base vertices onto a spline (closest point on spline number `spline`) or a surface (ray along axis: x/y/z both ways, +x/-x/... one way, default z); axes masks the world axes that move, strength the fraction. node.conform_verts('Profile', axes='xz'). Returns (conformed, skipped).",
+   "convert_to_poly": "convert_to_poly(self) -> _mx.Poly\n\nCollapse the modifier stack into an Editable Poly (MAXScript convertToPoly) as one undo step; returns node.poly.",
+   "convert_to_spline": "convert_to_spline(self) -> None\n\nCollapse a shape to an editable spline (convertToSplineShape), discarding its modifier stack.",
+   "curve_model": "curve_model(self, include_definition: bool = False) -> dict\n\nThe node's curve_model recipe: kind, parameters, model_token, whether the geometry still matches it (reason says why not), and its definition with include_definition=True. Keys: {'kind', 'parameters', 'model_token', 'geometry_matches_recipe', 'reason'?, 'retained_parameter_states', 'curve_names', 'origin', 'modifiers_above', 'instance_count', 'definition'?}.",
+   "curve_token": {
+    "doc": "Token of the base knots, topology and object transform; pass it as expected= so edits refuse a changed shape.",
+    "settable": false,
+    "type": "str"
+   },
+   "curve_update": "curve_update(self, parameters: dict[str, float], *, expected: str | None = None) -> dict\n\nChange curve_model parameters in place, keeping placement, materials and modifiers: node.curve_update({'bow': 6}, expected=node.curve_model()['model_token']). Returns the curve_model report with unchanged when the values already were these, else preview and changed_parameters {name: {'before', 'after'}}. Keys: {'kind', 'parameters', 'model_token', 'geometry_matches_recipe', 'retained_parameter_states', 'curve_names', 'origin', 'modifiers_above', 'instance_count', 'unchanged'?, 'preview'?, 'changed_parameters'?}.",
+   "delete": "delete(self) -> None\n\nDelete the node.",
+   "dependents": {
+    "doc": "Nodes whose references reach this one directly: constraint, look-at and skin users.",
+    "settable": false,
+    "type": "list[_mx.Node]"
+   },
+   "dimensions": {
+    "doc": "The same as size.",
+    "settable": true,
+    "type": "_mx.Point3 | None"
+   },
+   "drop": "drop(self, onto: _mx.Node | str | collections.abc.Sequence[_mx.Node | str] | None = None, gap: float = 0.0) -> _mx.Node\n\nMove the node straight down until its surface rests on what is under it, and return the node it landed on: vase.drop(table). onto limits it to those nodes; without it, all visible geometry. A node sunk into the surface comes up onto it. gap leaves that much space, negative to sink in.",
+   "exists": {
+    "doc": "False once the node is deleted.",
+    "settable": false,
+    "type": "bool"
+   },
+   "faces": "faces(self) -> list[tuple[int, int, int]]\n\nTriangles of the evaluated mesh as 1-based vertex IDs into verts(): create_mesh('Copy', n.verts(), n.faces()) copies it.",
+   "get_verts": "get_verts(self, indices: collections.abc.Sequence[int] | None = None, *, bbox: _mx.Box | None = None, near: _mx.Point3 | None = None, radius: float = 0.0, convert: bool = False) -> dict[int, _mx.Point3]\n\nWorld positions of the Editable Poly base's vertices as {index: (x, y, z)}, 1-based; filter by indices, bbox=((min), (max)) and near=(x, y, z) with radius. convert=True collapses a non-poly node to Editable Poly.",
+   "group": {
+    "doc": "The group this node is in, or None.",
+    "settable": false,
+    "type": "_mx.Group | None"
+   },
+   "handle": {
+    "doc": "The node's animatable handle. In pymxs: rt.getAnimByHandle(node.handle), not maxOps.getNodeByHandle.",
+    "settable": false,
+    "type": "int"
+   },
+   "hidden": {
+    "doc": "Whether the node is hidden; assign to hide or show it.",
+    "settable": true,
+    "type": "bool"
+   },
+   "inspect": "inspect(self) -> dict\n\nReport: classes, transform, hierarchy, visibility and render flags, wirecolor, instances (self included), mesh, bbox, modifiers, material and the plugin files its classes come from. Keys: {'name', 'handle', 'class', 'superclass', 'base_class', 'pos', 'rot', 'scale', 'parent', 'children', 'layer', 'hidden', 'frozen', 'renderable', 'primary_visibility', 'secondary_visibility', 'cast_shadows', 'receive_shadows', 'wirecolor', 'instances', 'mesh', 'bbox', 'modifiers', 'material', 'plugins'}.",
+   "instances": {
+    "doc": "Nodes sharing this node's object (instances and references), itself included: instanced when len > 1.",
+    "settable": false,
+    "type": "list[_mx.Node]"
+   },
+   "interface": "interface(self, name: str) -> _mx.Interface\n\nA mixin interface of the node by name: node.interface('INodeBakeProperties').",
+   "interfaces": {
+    "doc": "Mixin interfaces of the node itself.",
+    "settable": false,
+    "type": "list[_mx.Interface]"
+   },
+   "layer": {
+    "doc": "The node's layer; assign a Layer or a layer name to move it there: node.layer = 'Walls' makes the layer when there is none of that name.",
+    "settable": true,
+    "type": "_mx.Layer"
+   },
+   "location": {
+    "doc": "The same as pos.",
+    "settable": true,
+    "type": "_mx.Point3"
+   },
+   "loft_mesh": {
+    "doc": "The node's parametric loft definition (LoftMesh), or None.",
+    "settable": false,
+    "type": "_mx.LoftMesh | None"
+   },
+   "look_at": "look_at(self, target: _mx.Point3, up: _mx.Point3 | None = None) -> None\n\nTurn the node so its -Z axis, the way cameras and lights look, points at a world point: cam.look_at((0, 0, 100)). Position and scale stay; up defaults to world Z.",
+   "material": {
+    "doc": "The node's material, or None. Assign a Material, the name of one in the scene, or a color, '#ff0000' or (1, 0, 0), for a PhysicalMaterial of that color.",
+    "settable": true,
+    "type": "_mx.Material | None"
+   },
+   "max": {
+    "doc": "The bounding box's highest corner, or None.",
+    "settable": false,
+    "type": "_mx.Point3 | None"
+   },
+   "mesh_counts": {
+    "doc": "(vertices, faces) of the evaluated, triangulated mesh, or None.",
+    "settable": false,
+    "type": "tuple[int, int] | None"
+   },
+   "mesh_qa": "mesh_qa(self, limit: int = 12, area_epsilon: float = 0.0) -> dict\n\nTopology report of the evaluated mesh: boundary, non-manifold and winding-conflict edges, degenerate and duplicate triangles, isolated vertices and edge-connected components, each counted with up to limit samples; area_epsilon 0 scales with the bbox. IDs are the evaluated mesh's. issues holds boundary_edges, non_manifold_edges, winding_conflicts, degenerate_faces, duplicate_faces and isolated_vertices, each {'count', 'samples'}, as is components. Keys: {'vertices', 'triangles', 'edges', 'bounds', 'area', 'area_epsilon', 'issues', 'components'}.",
+   "min": {
+    "doc": "The bounding box's lowest corner, or None.",
+    "settable": false,
+    "type": "_mx.Point3 | None"
+   },
+   "modifiers": {
+    "doc": "Modifier stack, top first.",
+    "settable": false,
+    "type": "list[_mx.Modifier]"
+   },
+   "move": "move(self, offset: _mx.Point3) -> None\nmove(self, x: float = 0.0, y: float = 0.0, z: float = 0.0) -> None\n\nOverloaded function.\n\n1. ``move(self, offset: _mx.Point3) -> None``\n\nMove by a world offset: node.move((0, 0, 10)).\n\n2. ``move(self, x: float = 0.0, y: float = 0.0, z: float = 0.0) -> None``\n\nThe same by axis: node.move(0, 0, 10), node.move(z=10).",
+   "move_verts": "move_verts(self, offset: _mx.Point3, indices: collections.abc.Sequence[int] | None = None, *, falloff: float = 0.0, convert: bool = False) -> tuple[int, int]\n\nMove base vertices (all by default) by a world offset; falloff > 0 drags neighbours within that distance with (1 - d/falloff)^2 weight. Returns (moved, soft_moved).",
+   "name": {
+    "doc": "The node's name; assigning renames it. Names need not be unique: hold the node, or its handle.",
+    "settable": true,
+    "type": "str"
+   },
+   "orientation": "orientation(self) -> dict\n\nWorld orientation: pivot, unit local axes (x, y, z), matrix rows, bbox center and size, pivot_to_center. Keys: {'pivot', 'axes', 'matrix', 'center', 'size', 'pivot_to_center'}.",
+   "params": {
+    "doc": "The base object's parameters: node.params.radius = 10.",
+    "settable": false,
+    "type": "_mx.Params"
+   },
+   "parent": {
+    "doc": "Parent node or None; assign a Node or a name. Reparenting keeps the world transform.",
+    "settable": true,
+    "type": "_mx.Node | None"
+   },
+   "path": {
+    "doc": "Hierarchy path from the scene root, '/Rig/Camera'; '/' in a name is written '~1' and '~' is '~0'.",
+    "settable": false,
+    "type": "str"
+   },
+   "poly": {
+    "doc": "The Editable Poly base cage beneath the modifiers (Poly), for component IDs and edits; BadParam for other bases.",
+    "settable": false,
+    "type": "_mx.Poly"
+   },
+   "pos": {
+    "doc": "World position of the pivot (x, y, z).",
+    "settable": true,
+    "type": "_mx.Point3"
+   },
+   "position": {
+    "doc": "The same as pos.",
+    "settable": true,
+    "type": "_mx.Point3"
+   },
+   "references": "references(self, depth: int = 3) -> dict\n\nReference tree below the node: {'class', 'superclass', 'name', 'references': [{'index', ...}]}; 'references' holds the entries below while depth lasts and 'ref_count' their number once it runs out; 'seen' marks a target listed above, and other nodes are not expanded. Keys: {'class', 'superclass', 'name'?, 'index'?, 'references'?, 'ref_count'?, 'seen'?}.",
+   "rot": {
+    "doc": "Rotation track as Euler degrees (x, y, z), relative to the parent; keeps winding past 360.",
+    "settable": true,
+    "type": "_mx.Point3"
+   },
+   "rotate": "rotate(self, angles: _mx.Point3) -> None\nrotate(self, x: float = 0.0, y: float = 0.0, z: float = 0.0) -> None\n\nOverloaded function.\n\n1. ``rotate(self, angles: _mx.Point3) -> None``\n\nTurn by degrees about the world's x, then y, then z axis, through the pivot: node.rotate((0, 0, 45)).\n\n2. ``rotate(self, x: float = 0.0, y: float = 0.0, z: float = 0.0) -> None``\n\nThe same by axis: node.rotate(0, 0, 45), node.rotate(z=45).",
+   "rotation": {
+    "doc": "The same as rot, in degrees.",
+    "settable": true,
+    "type": "_mx.Point3"
+   },
+   "scale": {
+    "doc": "Scale track (x, y, z), or one number for all axes.",
+    "settable": true,
+    "type": "_mx.Point3"
+   },
+   "selected": {
+    "doc": "Whether the node is selected; setting it adds to or removes from the selection.",
+    "settable": true,
+    "type": "bool"
+   },
+   "set_verts": "set_verts(self, positions: dict, *, convert: bool = False) -> int\n\nPlace base vertices at world positions: node.set_verts({1: (0, 0, 10), 4: (5, 0, 10)}); returns how many.",
+   "size": {
+    "doc": "World size (x, y, z) of the bounding box, or None. Setting it scales the node about its pivot; the object's own parameters (node.width, node.radius) keep a scale of 1.",
+    "settable": true,
+    "type": "_mx.Point3 | None"
+   },
+   "splines": {
+    "doc": "The splines of an editable spline base (SplineShape or Line).",
+    "settable": false,
+    "type": "list[_mx.Spline]"
+   },
+   "track": "track(self, path: str) -> _mx.Track\n\nTransform track: 'pos', 'pos.x'..'pos.z', 'rot.x'..'rot.z' (degrees), 'scale'.",
+   "tracks": "tracks(self, filter: str | None = None, depth: int = 6) -> list[_mx.Track]\n\nEvery animatable track under the node as sub-anim path tracks, filtered by a substring of the path or controller class: node.tracks('radius').",
+   "transform": {
+    "doc": "World matrix as four rows of (x, y, z): the node's X, Y and Z axes, then its position. Setting it raises when a controller keeps part of the transform.",
+    "settable": true,
+    "type": "_mx.Matrix"
+   },
+   "verts": "verts(self, world: bool = True) -> list[_mx.Point3]\n\nVertex positions of the evaluated, triangulated mesh (after modifiers), world space unless world=False; its IDs are not the cage's.",
+   "visible": {
+    "doc": "The opposite of hidden.",
+    "settable": true,
+    "type": "bool"
+   },
+   "wirecolor": {
+    "doc": "The same as color.",
+    "settable": true,
+    "type": "_mx.Color"
+   },
+   "wires": "wires(self, depth: int = 8) -> list[dict]\n\nThe node's wired tracks: [{track, controller, driven, driver, two_way, links: [{param, node, expression}]}]."
+  }
+ },
+ "Nodes": {
+  "bases": [],
+  "doc": "The scene's nodes. nodes['Ball'] is one by name, handle or Node; nodes('Wall*', cls='Box', hidden=False) lists those every filter matches; nodes.new('Sphere', 'Ball', radius=10) creates one and nodes.remove(nodes) deletes.",
+  "members": {
+   "__call__": "__call__(self, pattern: str | None = None, cls: str | None = None, layer: str | None = None, roots_only: bool = False, uses: str | None = None, **props) -> list[_mx.Node]\n\nNodes matching every filter, all of them without one: nodes('Wall*', cls='Box', layer='Walls', uses='TurboSmooth', hidden=False, height=50). Keywords compare node flags (hidden, frozen, renderable, cast_shadows, material, ...) or base object parameters; numbers within 1e-4, text ignoring case.",
+   "__contains__": "__contains__(self, key: object | None) -> bool",
+   "__getitem__": "__getitem__(self, key: _mx.Node | str | int) -> _mx.Node",
+   "__iter__": "__iter__(self) -> collections.abc.Iterator",
+   "__len__": "__len__(self) -> int",
+   "get": "get(self, key: _mx.Node | str | int) -> _mx.Node | None\n\nThe item [key] gives, or None when there is none; a key several items share is still Ambiguous.",
+   "new": "new(self, cls: str, name: str = '', pos: _mx.Point3 | None = None, rot: _mx.Point3 | None = None, scale: _mx.Point3 | float | None = None, parent: _mx.Node | str | int | None = None, layer: _mx.Layer | str | None = None, material: _mx.Material | str | _mx.Color | None = None, color: _mx.Color | str | None = None, **params) -> _mx.Node\n\nCreate an object (geometry, shape, helper, light, camera) with parameters: nodes.new('Sphere', 'Ball', pos=(0, 0, 10), radius=10, segs=32). pos (the pivot), rot (degrees) and scale are in world space, under a parent too; layer, parent and material take what the node's properties do. color is a material of that color, or a light's own color.",
+   "remove": "remove(self, nodes: _mx.Node | str | collections.abc.Sequence[_mx.Node | str]) -> None\n\nDelete a node or a list of nodes; an empty list deletes nothing."
+  }
+ },
+ "NotFound": {
+  "bases": [
+   "MaxError"
+  ],
+  "doc": "A node, class or object does not exist.",
+  "members": {}
+ },
+ "Object": {
+  "bases": [],
+  "doc": "Any other object a parameter holds, with its own parameters: a map's coords and output, a curve control, ... tex.params.coords.params.describe().",
+  "members": {
+   "class_info": {
+    "doc": "The object's class as a ClassInfo (a node's: its base object's): x.class_info.describe() lists what the class takes, x.class_info.plugin the DLL it comes from.",
+    "settable": false,
+    "type": "_mx.ClassInfo"
+   },
+   "class_name": {
+    "doc": "MAXScript class: StandardUVGen, StandardXYZGen, StandardTextureOutput, ...",
+    "settable": false,
+    "type": "str"
+   },
+   "exists": {
+    "doc": "False once the object is gone: deleted, or off the stack or list it was read from.",
+    "settable": false,
+    "type": "bool"
+   },
+   "handle": {
+    "doc": "The object's animatable handle. In pymxs: rt.getAnimByHandle(x.handle).",
+    "settable": false,
+    "type": "int"
+   },
+   "interface": "interface(self, name: str) -> _mx.Interface\n\nA mixin interface of the object by name: mod.interface('unwrap2').",
+   "interfaces": {
+    "doc": "Mixin interfaces the object publishes.",
+    "settable": false,
+    "type": "list[_mx.Interface]"
+   },
+   "params": {
+    "doc": "The object's parameters.",
+    "settable": false,
+    "type": "_mx.Params"
+   },
+   "references": "references(self, depth: int = 3) -> dict\n\nReference tree below the object: {'class', 'superclass', 'name', 'references': [{'index', ...}]}; 'references' holds the entries below while depth lasts and 'ref_count' their number once it runs out; 'seen' marks a target listed above, and nodes are listed, not expanded. Keys: {'class', 'superclass', 'name'?, 'index'?, 'references'?, 'ref_count'?, 'seen'?}."
+  }
+ },
+ "Operand": {
+  "bases": [],
+  "doc": "A Boolean operand (a snapshot): index, name, kind, operation, option, disabled.",
+  "members": {
+   "disabled": {
+    "doc": "Whether the operand is switched off and left out of the result.",
+    "settable": false,
+    "type": "bool"
+   },
+   "index": {
+    "doc": "Flat index in the operand stack; the base object is 1.",
+    "settable": false,
+    "type": "int"
+   },
+   "kind": {
+    "doc": "'single' or 'folder'.",
+    "settable": false,
+    "type": "str"
+   },
+   "name": {
+    "doc": "The operand's name in the Boolean's operand list.",
+    "settable": false,
+    "type": "str"
+   },
+   "operation": {
+    "doc": "union, subtraction, intersection, merge, attach, insert or split.",
+    "settable": false,
+    "type": "str"
+   },
+   "option": {
+    "doc": "none, imprint (edges only) or cookie (cut without adding faces).",
+    "settable": false,
+    "type": "str"
+   }
+  }
+ },
+ "Params": {
+  "bases": [],
+  "doc": "Parameters by name: p.radius, p['radius'] = 10, p.outer_amount for outerAmount. Angles in degrees, type percent 0-100, float as stored, colors 0-1 or '#rrggbb', named choices by name (p.BendAxis = 'x'), gizmos as {'position', 'rotation', 'scale'}. p.describe() lists them with ranges and choices.",
+  "members": {
+   "__contains__": "__contains__(self, arg: str, /) -> bool",
+   "__getitem__": "__getitem__(self, arg: str, /) -> object",
+   "describe": "describe(self, query: str = '') -> list[str]\n\nOne line per parameter: name, type, value, range, {named choices}, \"UI label\", +anim; subanims (gizmo, center) and MAXScript properties after. query filters by name or label.",
+   "info": "info(self, query: str = '') -> list[dict]\n\ndescribe() as a list of dicts. Each has name, type and source (paramblock2, subanim or maxscript), and where they apply value, default, range, choices (with choices_source, and choice for the current one), units ('1 = 100%': a fraction the UI shows as a percentage), label, list, takes, animatable, read_only and controller.",
+   "interface": "interface(self, name: str) -> _mx.Interface\n\nA mixin interface of the object by name: mod.params.interface('unwrap2').",
+   "interfaces": {
+    "doc": "Mixin interfaces of the object these parameters belong to.",
+    "settable": false,
+    "type": "list[_mx.Interface]"
+   },
+   "keys": "keys(self) -> list[str]\n\nParameter names, then transform/point subanims (gizmo, center), then MAXScript properties that are not parameters.",
+   "patch": "patch(self, schema: dict, all_instances: bool = False, **values) -> dict\n\nGuarded edit, one undo step, refused if anything inspected changed: p.patch(s, multiplier=2.0). Enums take their names; all_instances=True allows editing a shared object. properties lists {'owner', 'name', 'before', 'value'} per edit. Keys: {'status', 'verification', 'transaction', 'properties'}.",
+   "schema": "schema(self, *fields, query: str = '', offset: int = 0, limit: int = 256) -> dict\n\nPlugin inspector report with live values and the schema and state tokens patch() needs: p.schema('multiplier'). properties holds one dict per parameter (those named, or all; query filters by name, label or description) with its value, limit at a time from offset; next_offset is None after the last; time is in frames. Keys: {'identity', 'properties', 'schema_version', 'coverage', 'schema_token', 'total', 'offset', 'next_offset', 'owner_ref', 'state_token', 'time', 'references'}.",
+   "to_dict": "to_dict(self) -> dict[str, float | int | bool | str | _mx.Point3 | tuple[float, float, float] | tuple[float, float, float, float] | _mx.Node | _mx.Material | _mx.Texmap | _mx.Object | None | list[float | int | bool | str | _mx.Point3 | tuple[float, float, float] | tuple[float, float, float, float] | _mx.Node | _mx.Material | _mx.Texmap | _mx.Object | None]]\n\nEvery ParamBlock2 parameter and its value, by name; a list parameter gives a list.",
+   "track": "track(self, name: str) -> _mx.Track\n\nThe parameter's animation track.",
+   "update": "update(self, **values) -> None\n\nSet several parameters: p.update(radius=10, segs=32)."
+  }
+ },
+ "Plugin": {
+  "bases": [],
+  "doc": "A loaded plugin DLL: name, path, description, classes, nodes.",
+  "members": {
+   "classes": {
+    "doc": "Classes the plugin defines.",
+    "settable": false,
+    "type": "list[_mx.ClassInfo]"
+   },
+   "description": {
+    "doc": "The description the plugin gives of itself.",
+    "settable": false,
+    "type": "str"
+   },
+   "loaded": {
+    "doc": "False while 3ds Max defers loading it.",
+    "settable": false,
+    "type": "bool"
+   },
+   "name": {
+    "doc": "File name: 'prim.dlo'.",
+    "settable": false,
+    "type": "str"
+   },
+   "nodes": {
+    "doc": "Scene nodes that use any of the plugin's classes.",
+    "settable": false,
+    "type": "list[_mx.Node]"
+   },
+   "path": {
+    "doc": "Full path of the DLL file.",
+    "settable": false,
+    "type": "str"
+   }
+  }
+ },
+ "Plugins": {
+  "bases": [],
+  "doc": "The plugin DLLs 3ds Max has in its directory. plugins['prim.dlo'] is one by file name, ignoring case; plugins('*corona*') lists by wildcard file name or description.",
+  "members": {
+   "__call__": "__call__(self, pattern: str | None = None) -> list[_mx.Plugin]\n\nPlugin DLLs by wildcard file name or description: plugins('*corona*').",
+   "__contains__": "__contains__(self, key: object | None) -> bool",
+   "__getitem__": "__getitem__(self, key: str) -> _mx.Plugin",
+   "__iter__": "__iter__(self) -> collections.abc.Iterator",
+   "__len__": "__len__(self) -> int",
+   "get": "get(self, key: str) -> _mx.Plugin | None\n\nThe item [key] gives, or None when there is none; a key several items share is still Ambiguous."
+  }
+ },
+ "Point3": {
+  "bases": [],
+  "doc": "A point or vector (x, y, z). It is a tuple, and any (x, y, z) passes where a Point3 is asked for. + and - work per component with another point, * and / with a number: node.pos + (0, 0, 10), (a - b).length.",
+  "members": {
+   "cross": "cross(self, other: _mx.Point3) -> _mx.Point3\n\nCross product with another point or (x, y, z).",
+   "distance_to": "distance_to(self, other: _mx.Point3) -> float\n\nDistance to another point or (x, y, z).",
+   "dot": "dot(self, other: _mx.Point3) -> float\n\nDot product with another point or (x, y, z).",
+   "length": {
+    "doc": "Its length.",
+    "settable": false,
+    "type": "float"
+   },
+   "normalized": "normalized(self) -> _mx.Point3\n\nThe same direction at length 1; a zero vector stays zero.",
+   "x": {
+    "doc": "The x component.",
+    "settable": false,
+    "type": "float"
+   },
+   "y": {
+    "doc": "The y component.",
+    "settable": false,
+    "type": "float"
+   },
+   "z": {
+    "doc": "The z component.",
+    "settable": false,
+    "type": "float"
+   }
+  }
+ },
+ "Poly": {
+  "bases": [],
+  "doc": "An Editable Poly base cage beneath the modifiers: 1-based vertex, edge and face IDs as polyop numbers them; positions are world space unless world=False.",
+  "members": {
+   "capture": "capture(self, level: str, ids: collections.abc.Sequence[int] | None = None) -> dict\n\nCapture the AGENT VIEWPORT with up to 100 components labeled at their centers (F12, E3, V7); pass 'view' to pick(). Keys: {'file', 'view', 'width', 'height', 'labels'}.",
+   "centers": "centers(self, level: str, ids: collections.abc.Sequence[int] | None = None, world: bool = True) -> list[_mx.Point3 | None]\n\nCenters (mean vertex position) of 'vertex', 'edge' or 'face' components, all or of the given IDs.",
+   "counts": {
+    "doc": "(vertices, edges, faces), counting deleted slots not yet collapsed, as polyop does.",
+    "settable": false,
+    "type": "tuple[int, int, int]"
+   },
+   "edges": "edges(self, ids: collections.abc.Sequence[int] | None = None) -> list[tuple[int, int] | None]\n\n(v1, v2) vertex IDs of each edge, all or of the given IDs.",
+   "edit": "edit(self, ops: collections.abc.Sequence[dict[str, str | int | float | _mx.Point3 | collections.abc.Sequence[int]]], expected: str = '', show: bool = False) -> dict\n\nRun ops as one undo step, rolled back if one fails: edit([{'op': 'extrude', 'selection': ids, 'amount': 10}], expected=token). Each op has op, level ('vertex'/'edge'/'face', defaults to the op's own), selection (IDs, 'current' (default) or 'all') and values: select; move offset; scale factors, pivot; extrude amount, mode ('group'/'local'/'polygon'); inset amount, mode; bevel amount, outline, mode; chamfer amount, segments; connect segments, pinch, slide; bridge segments; cap; delete; relax amount (0-1), iterations. Offsets, factors and pivots are world space, amounts local units. Returns {'steps', 'counts', 'token'}; topology edits renumber, so find IDs again. show=True shows the result in the Modify panel. Keys: {'steps', 'counts', 'token'}.",
+   "faces": "faces(self, ids: collections.abc.Sequence[int] | None = None) -> list[list[int] | None]\n\nVertex IDs of each face in winding order, all or of the given IDs.",
+   "find": "find(self, level: str, ids: collections.abc.Sequence[int] | None = None, current: bool = False, bbox: _mx.Box | None = None, near: _mx.Point3 | None = None, radius: float | None = None, normal: _mx.Point3 | None = None, angle: float | None = None, boundary: bool | None = None, sharp: float | None = None) -> list[int]\n\nIDs passing every filter given: among ids, selected (current), world center in bbox or within radius of near, face normal within angle (default 10) of normal, open edge (boundary), edge whose faces meet at sharp degrees or more: find('face', normal=(0, 0, 1)), find('edge', sharp=30).",
+   "instances": {
+    "doc": "Nodes sharing this base, this one first; an edit changes them all.",
+    "settable": false,
+    "type": "list[_mx.Node]"
+   },
+   "node": {
+    "doc": "The node whose base this is.",
+    "settable": false,
+    "type": "_mx.Node"
+   },
+   "normals": "normals(self, ids: collections.abc.Sequence[int] | None = None, world: bool = True) -> list[_mx.Point3 | None]\n\nUnit face normals (Newell; (0, 0, 0) for a degenerate face), all or of the given face IDs.",
+   "pick": "pick(self, x: float, y: float, view: str, level: str = 'edge', ids: collections.abc.Sequence[int] | None = None, tolerance: float = 0.025, limit: int = 5, prefer_surface: bool = True) -> dict\n\nComponents near image point x, y (0-1, top-left) of the agent viewport capture whose token is view, within tolerance (fraction of the shorter side); ranked by distance to the cursor's surface hit when it is on this node and prefer_surface, else on screen. Projection does not test visibility. candidates are {'id', 'vertices', 'center', 'distance', ...} nearest first; hit is the surface point under the cursor, or None. Keys: {'candidates', 'matched', 'hit', 'hit_on_target', 'unprojectable', 'tolerance_pixels', 'token'}.",
+   "token": {
+    "doc": "Hash of the cage and its transform: edit(ops, expected=token) refuses IDs read before the mesh changed.",
+    "settable": false,
+    "type": "str"
+   },
+   "verts": "verts(self, ids: collections.abc.Sequence[int] | None = None, world: bool = True) -> list[_mx.Point3 | None]\n\nVertex positions, all or of the given IDs; None for a deleted slot."
+  }
+ },
+ "RenderJob": {
+  "bases": [],
+  "doc": "A production render queued by render(): job.wait() renders it now; else it starts when the script returns.",
+  "members": {
+   "cancel": "cancel(self) -> bool\n\nDrop the job if it has not started; returns whether it was dropped.",
+   "done": {
+    "doc": "True once the job ended (done, failed or cancelled).",
+    "settable": false,
+    "type": "bool"
+   },
+   "error": {
+    "doc": "Why the render failed, else None.",
+    "settable": false,
+    "type": "str | None"
+   },
+   "id": {
+    "doc": "The job's ID, as render_automations(job_id=...) takes it.",
+    "settable": false,
+    "type": "str"
+   },
+   "result": {
+    "doc": "What wait() returns, {'status', 'output', 'width', 'height', 'seconds'}, once done, else None.",
+    "settable": false,
+    "type": "dict | None"
+   },
+   "signal_path": {
+    "doc": "Done file written when the job ends; render_automations(action='status', job_id=job.id) reads it outside Max.",
+    "settable": false,
+    "type": "str"
+   },
+   "status": {
+    "doc": "'queued', 'rendering', 'done', 'failed' or 'cancelled'.",
+    "settable": false,
+    "type": "str"
+   },
+   "wait": "wait(self) -> dict\n\nRender now if still queued and return the result; raises if it failed, was cancelled, or already went to Max. Keys: {'status', 'output', 'width', 'height', 'seconds'}."
+  }
+ },
+ "RenderJobs": {
+  "bases": [],
+  "doc": "The render jobs queued in this Max session, oldest first: render_jobs[job.id], render_jobs(). render() queues one.",
+  "members": {
+   "__call__": "__call__(self, pattern: str | None = None) -> list[_mx.RenderJob]\n\nRender jobs queued in this Max session, oldest first, or those a wildcard ID matches.",
+   "__contains__": "__contains__(self, key: object | None) -> bool",
+   "__getitem__": "__getitem__(self, key: str) -> _mx.RenderJob",
+   "__iter__": "__iter__(self) -> collections.abc.Iterator",
+   "__len__": "__len__(self) -> int",
+   "get": "get(self, key: str) -> _mx.RenderJob | None\n\nThe item [key] gives, or None when there is none; a key several items share is still Ambiguous."
+  }
+ },
+ "Segment": {
+  "bases": [],
+  "doc": "A spline segment snapshot: type (line or curve), world length, and its cubic's control points.",
+  "members": {
+   "length": {
+    "doc": "World length of the segment.",
+    "settable": false,
+    "type": "float"
+   },
+   "points": {
+    "doc": "(start, start handle, end handle, end) in world space; a line's handles lie on its chord.",
+    "settable": false,
+    "type": "tuple[_mx.Point3, _mx.Point3, _mx.Point3, _mx.Point3]"
+   },
+   "type": {
+    "doc": "line or curve.",
+    "settable": false,
+    "type": "str"
+   }
+  }
+ },
+ "Selection": {
+  "bases": [],
+  "doc": "The selected nodes. selection() lists them, `node in selection` and len(selection) read the state; selection.set(nodes) selects these and no others, add and remove change it, clear() empties it.",
+  "members": {
+   "__call__": "__call__(self, pattern: str | None = None) -> list[_mx.Node]\n\nThe selected nodes, or those a wildcard name matches: selection('Wall*').",
+   "__contains__": "__contains__(self, key: object | None) -> bool",
+   "__getitem__": "__getitem__(self, key: _mx.Node | str | int) -> _mx.Node",
+   "__iter__": "__iter__(self) -> collections.abc.Iterator",
+   "__len__": "__len__(self) -> int",
+   "add": "add(self, nodes: _mx.Node | str | collections.abc.Sequence[_mx.Node | str]) -> None\n\nAdd nodes to the selection.",
+   "clear": "clear(self) -> None\n\nDeselect everything.",
+   "get": "get(self, key: _mx.Node | str | int) -> _mx.Node | None\n\nThe item [key] gives, or None when there is none; a key several items share is still Ambiguous.",
+   "remove": "remove(self, nodes: _mx.Node | str | collections.abc.Sequence[_mx.Node | str]) -> None\n\nTake nodes out of the selection; they stay in the scene.",
+   "set": "set(self, nodes: _mx.Node | str | collections.abc.Sequence[_mx.Node | str]) -> None\n\nSelect these nodes and no others; set([]) clears the selection."
+  }
+ },
+ "SelectionSet": {
+  "bases": [],
+  "doc": "A named selection set, held by name: s.nodes = nodes replaces it; selection.set(s.nodes) selects it.",
+  "members": {
+   "__len__": "__len__(self) -> int",
+   "delete": "delete(self) -> None\n\nDelete the set; its nodes stay in the scene.",
+   "name": {
+    "doc": "The set's name; assigning renames it.",
+    "settable": true,
+    "type": "str"
+   },
+   "nodes": {
+    "doc": "Nodes in the set; assigning replaces them.",
+    "settable": true,
+    "type": "list[_mx.Node]"
+   }
+  }
+ },
+ "SelectionSets": {
+  "bases": [],
+  "doc": "The scene's named selection sets. selection_sets['Lights'] is one by name; selection_sets.new('Lights', nodes('Light*')) makes one, selection_sets.remove(s) deletes one and leaves its nodes.",
+  "members": {
+   "__call__": "__call__(self, pattern: str | None = None) -> list[_mx.SelectionSet]\n\nEvery named selection set, or those a wildcard name matches.",
+   "__contains__": "__contains__(self, key: object | None) -> bool",
+   "__getitem__": "__getitem__(self, key: str) -> _mx.SelectionSet",
+   "__iter__": "__iter__(self) -> collections.abc.Iterator",
+   "__len__": "__len__(self) -> int",
+   "get": "get(self, key: str) -> _mx.SelectionSet | None\n\nThe item [key] gives, or None when there is none; a key several items share is still Ambiguous.",
+   "new": "new(self, name: str, nodes: _mx.Node | str | collections.abc.Sequence[_mx.Node | str]) -> _mx.SelectionSet\n\nCreate a named selection set of nodes; a name already taken is BadParam.",
+   "remove": "remove(self, set: _mx.SelectionSet | str) -> None\n\nDelete a set (a SelectionSet or its name); its nodes stay in the scene."
+  }
+ },
+ "Spline": {
+  "bases": [],
+  "doc": "One spline of an editable shape (node.splines[i]). World space, 0-based indices; every edit takes expected=node.curve_token to refuse a shape that changed.",
+  "members": {
+   "__len__": "__len__(self) -> int",
+   "capture": "capture(self, knots: collections.abc.Sequence[int] | None = None) -> dict\n\nCapture the AGENT VIEWPORT with knots labeled K<i> and handles I<i>/O<i>; returns {'file', 'view', 'width', 'height', 'labels', 'labels_truncated'}; pass 'view' to pick(). Keys: {'file', 'view', 'width', 'height', 'labels', 'labels_truncated'}.",
+   "close": "close(self, *, expected: str | None = None) -> None\n\nClose the spline with a segment from the last knot to the first.",
+   "closed": {
+    "doc": "Whether the spline is closed; change it with close() or open().",
+    "settable": false,
+    "type": "bool"
+   },
+   "delete": "delete(self, *, expected: str | None = None) -> None\n\nDelete the spline from its shape; later splines move down an index.",
+   "delete_knot": "delete_knot(self, index: int, *, expected: str | None = None) -> None\n\nDelete a knot.",
+   "index": {
+    "doc": "The spline's position in node.splines, from 0.",
+    "settable": false,
+    "type": "int"
+   },
+   "insert": "insert(self, segment: int, param: float = 0.5, *, expected: str | None = None) -> int\n\nSplit a segment at param (0-1, exclusive) with a new knot; returns its index.",
+   "knots": {
+    "doc": "The knots as Knot values; edit them with set_knot or set_knots.",
+    "settable": false,
+    "type": "list[_mx.Knot]"
+   },
+   "length": {
+    "doc": "World length of the spline.",
+    "settable": false,
+    "type": "float"
+   },
+   "node": {
+    "doc": "The node whose shape holds this spline.",
+    "settable": false,
+    "type": "_mx.Node"
+   },
+   "open": "open(self, *, expected: str | None = None) -> None\n\nOpen the spline between its last and first knots.",
+   "pick": "pick(self, x: float, y: float, view: str, tolerance: float = 0.025, knots: collections.abc.Sequence[int] | None = None) -> list[dict[str, int | str | float | _mx.Point3 | tuple[float, float]]]\n\nKnots and handles near image point (x, y) of a capture (fractions 0-1), nearest first; view is the capture's view_token. Overlapping front and back handles stay ambiguous. Each is {'knot': index, 'component': 'knot', 'in_handle' or 'out_handle', 'point': world position, 'type': the knot's type, 'distance': pixels from (x, y), 'image': its (x, y) fractions}.",
+   "qa": "qa(self, tolerance: float = 0.01) -> dict\n\nSampled QA report: length, planarity, self-intersections, tangent breaks and segments that backtrack. complete is False, with a reason, for a spline it could not sample. Keys: {'complete', 'reason'?, 'closed'?, 'length'?, 'endpoint_gap'?, 'planar'?, 'planarity_deviation'?, 'sampled_intersections'?, 'intersection_samples'?, 'intersection_check'?, 'tangent_breaks'?, 'segment_backtracking'?, 'backtracking_check'?, 'tolerance'?, 'sampled_spans'?, 'bounds'?}.",
+   "reverse": "reverse(self, *, expected: str | None = None) -> None\n\nReverse the knot order, keeping the first knot first.",
+   "sample": "sample(self, count: int) -> list[_mx.Point3]\n\ncount points evenly spaced by length along the spline, world space (closed: no repeated end).",
+   "segments": {
+    "doc": "The segments as Segment snapshots, segment i leaving knot i.",
+    "settable": false,
+    "type": "list[_mx.Segment]"
+   },
+   "set_knot": "set_knot(self, index: int, *, pos: _mx.Point3 | None = None, in_vec: _mx.Point3 | None = None, out_vec: _mx.Point3 | None = None, type: str | None = None, seg: str | None = None, expected: str | None = None) -> None\n\nChange one knot; a moved knot carries its handles: set_knot(2, pos=(10, 0, 0)), set_knot(2, type='bezier_corner', out_vec=(14, 3, 0)).",
+   "set_knots": "set_knots(self, knots: collections.abc.Sequence[_mx.Knot | _mx.Point3 | dict[str, _mx.Point3 | str | None]], *, expected: str | None = None) -> None\n\nRewrite every knot at once from Knots, dicts or points (one per knot); checked before anything is written. A dict has 'pos' and any of 'type', 'in_vec', 'out_vec' and 'seg'; what an entry leaves out or gives as None is kept, and a moved knot carries its handles. ks = s.knots; ks[1].pos = (5, 2, 0); s.set_knots(ks)."
+  }
+ },
+ "StateSet": {
+  "bases": [],
+  "doc": "A State Set (a snapshot): name, camera, render_range, anim_range, lock_camera_to_range.",
+  "members": {
+   "anim_range": {
+    "doc": "(start, end) animation frames, or None.",
+    "settable": false,
+    "type": "tuple[float, float] | None"
+   },
+   "camera": {
+    "doc": "The state set's camera, or None.",
+    "settable": false,
+    "type": "_mx.Node | None"
+   },
+   "lock_camera_to_range": {
+    "doc": "Whether the camera's animation is locked to the range.",
+    "settable": false,
+    "type": "bool"
+   },
+   "name": {
+    "doc": "The State Set's name.",
+    "settable": false,
+    "type": "str"
+   },
+   "render_range": {
+    "doc": "(start, end) render frames, or None.",
+    "settable": false,
+    "type": "tuple[float, float] | None"
+   }
+  }
+ },
+ "StateSets": {
+  "bases": [],
+  "doc": "The top-level State Sets with their cameras and ranges, as snapshots: state_sets['Shot 01'], state_sets(), state_sets.camera_sequence().",
+  "members": {
+   "__call__": "__call__(self, pattern: str | None = None) -> list[_mx.StateSet]\n\nEvery top-level State Set, or those a wildcard name matches.",
+   "__contains__": "__contains__(self, key: object | None) -> bool",
+   "__getitem__": "__getitem__(self, key: str) -> _mx.StateSet",
+   "__iter__": "__iter__(self) -> collections.abc.Iterator",
+   "__len__": "__len__(self) -> int",
+   "camera_sequence": "camera_sequence(self) -> list[_mx.StateSet]\n\nThe State Sets that have a camera, by render start frame (sets without a render range last).",
+   "get": "get(self, key: str) -> _mx.StateSet | None\n\nThe item [key] gives, or None when there is none; a key several items share is still Ambiguous."
+  }
+ },
+ "Texmap": {
+  "bases": [],
+  "doc": "A texture map: tex.params.filename = 'C:/tex/wood.png'; mat.params.base_color_map = tex.",
+  "members": {
+   "class_info": {
+    "doc": "The object's class as a ClassInfo (a node's: its base object's): x.class_info.describe() lists what the class takes, x.class_info.plugin the DLL it comes from.",
+    "settable": false,
+    "type": "_mx.ClassInfo"
+   },
+   "class_name": {
+    "doc": "MAXScript class: Bitmaptexture, Noise, OSLMap, ...",
+    "settable": false,
+    "type": "str"
+   },
+   "exists": {
+    "doc": "False once the object is gone: deleted, or off the stack or list it was read from.",
+    "settable": false,
+    "type": "bool"
+   },
+   "handle": {
+    "doc": "The map's animatable handle. In pymxs: rt.getAnimByHandle(tex.handle).",
+    "settable": false,
+    "type": "int"
+   },
+   "interface": "interface(self, name: str) -> _mx.Interface\n\nA mixin interface of the object by name: mod.interface('unwrap2').",
+   "interfaces": {
+    "doc": "Mixin interfaces the object publishes.",
+    "settable": false,
+    "type": "list[_mx.Interface]"
+   },
+   "maps": {
+    "doc": "Sub-map slots by parameter name: {'map1': <Texmap>, 'mask': None}; set them through params.",
+    "settable": false,
+    "type": "dict[str, _mx.Texmap | list[_mx.Texmap | None] | None]"
+   },
+   "name": {
+    "doc": "The map's name.",
+    "settable": true,
+    "type": "str"
+   },
+   "nodes": {
+    "doc": "Scene nodes whose material uses this map.",
+    "settable": false,
+    "type": "list[_mx.Node]"
+   },
+   "params": {
+    "doc": "The map's parameters.",
+    "settable": false,
+    "type": "_mx.Params"
+   },
+   "references": "references(self, depth: int = 3) -> dict\n\nReference tree below the object: {'class', 'superclass', 'name', 'references': [{'index', ...}]}; 'references' holds the entries below while depth lasts and 'ref_count' their number once it runs out; 'seen' marks a target listed above, and nodes are listed, not expanded. Keys: {'class', 'superclass', 'name'?, 'index'?, 'references'?, 'ref_count'?, 'seen'?}."
+  }
+ },
+ "Texmaps": {
+  "bases": [],
+  "doc": "The texture maps the scene uses: every map the scene materials reach, through sub-materials and maps of maps, and the environment map. texmaps['Wood'] is one by name, texmaps('*noise*') lists by wildcard, and texmaps.new('Bitmaptexture', 'Wood', filename='C:/tex/wood.png') creates one; a new map is in the collection once something in the scene uses it.",
+  "members": {
+   "__call__": "__call__(self, pattern: str | None = None) -> list[_mx.Texmap]\n\nTexture maps the scene uses, or those a wildcard name matches: texmaps('*noise*').",
+   "__contains__": "__contains__(self, key: object | None) -> bool",
+   "__getitem__": "__getitem__(self, key: str) -> _mx.Texmap",
+   "__iter__": "__iter__(self) -> collections.abc.Iterator",
+   "__len__": "__len__(self) -> int",
+   "get": "get(self, key: str) -> _mx.Texmap | None\n\nThe item [key] gives, or None when there is none; a key several items share is still Ambiguous.",
+   "new": "new(self, cls: str, name: str = '', **params) -> _mx.Texmap\n\nCreate a texture map with parameters: texmaps.new('Bitmaptexture', 'Wood', filename='C:/tex/wood.png')."
+  }
+ },
+ "Track": {
+  "bases": [],
+  "doc": "An animation track: node.track('pos.z'), params.track('radius'), node.tracks()[i]. Node paths: 'pos', 'pos.x'..'pos.z', 'rot' and 'rot.x'..'rot.z' (degrees), 'scale', 'transform', a sub-anim path '[#Transform][#Position]', or a path plus steps: 'pos[2]' is a list controller's 2nd layer. Key edits take frames=[...] and/or start=/end=.",
+  "members": {
+   "__len__": "__len__(self) -> int",
+   "apply_script": "apply_script(self, source: str, expected: str, bindings: dict[str, _mx.Node | _mx.Track | tuple[_mx.Track, float] | _mx.Controller | float | int | bool | str | _mx.Point3 | tuple[float, float, float, float]] | None = None, frames: collections.abc.Sequence[float] | None = None) -> dict\n\nValidate, then replace the controller with the script controller, sampling it in place; restores the old controller on failure. expected is expected_controller from inspect_script() or validate_script(). Returns what inspect_script() does, with samples [(frame, value)] and applied True. Keys: {'track', 'controller', 'expected_controller', 'script', 'variables', 'throw_on_error', 'samples', 'applied'}.",
+   "assign": "assign(self, cls: str | _mx.Controller, layer: bool = False, **params) -> _mx.Controller\n\nGive the track a new controller of class cls (a name within the track's kind, or a Controller to share) and set its parameters; layer=True adds it on top of a list controller. Returns it: track.assign('Noise_Float', frequency=0.2).",
+   "bake": "bake(self, start: float | None = None, end: float | None = None, step: float = 1.0) -> int\n\nReplace start..end (default: the timeline) with a key every step frames of the evaluated value; a script, constraint, wire, noise or list controller becomes a keyable one. Returns keys per axis.",
+   "clear": "clear(self) -> None\n\nDelete every key; the value at the current frame stays.",
+   "controller": {
+    "doc": "The track's Controller, or None for a parameter that is not animated.",
+    "settable": false,
+    "type": "_mx.Controller | None"
+   },
+   "delete_keys": "delete_keys(self, frames: collections.abc.Sequence[float] | None = None, start: float | None = None, end: float | None = None) -> int\n\nDelete the keys at frames or in start..end; returns how many: delete_keys(start=10, end=20).",
+   "inspect_script": "inspect_script(self, frames: collections.abc.Sequence[float] | None = None) -> dict\n\nThe track's script controller: track is this track and controller its controller's class (None for a parameter that is not animated); script, throw_on_error and variables (as Controller.variables) are the script controller's, None and [] without one; expected_controller is what apply_script() takes; samples are [(frame, value)], there when frames is given. Keys: {'track', 'controller', 'expected_controller', 'script', 'variables', 'throw_on_error', 'samples'?}.",
+   "key": "key(self, frame: float, value: float | int | bool | str | _mx.Point3 | list[float | int | bool | str | _mx.Point3] | None = None, tangent: str | None = None, in_tangent: str | None = None, out_tangent: str | None = None) -> None\n\nSet a key at frame (value None keys the current value): a number, (x, y, z), a rotation's Euler degrees, or on a parameter track what the parameter takes. tangent: smooth, linear, step, fast, slow, auto.",
+   "keys": {
+    "doc": "The keys, in time order.",
+    "settable": false,
+    "type": "list[_mx.Key]"
+   },
+   "loop": "loop(self, start: float | None = None, end: float | None = None) -> None\n\nClose a cycle: key at end the value at start (default first and last key) and repeat it outside (ort cycle).",
+   "match": "match(self, source: float | None = None, target: float | None = None) -> float | _mx.Point3 | tuple[_mx.Point3, _mx.Point3, _mx.Point3, _mx.Point3] | None\n\nKey at target the value at source (default: the first key onto the last); returns the new value.",
+   "move_keys": "move_keys(self, offset: float, frames: collections.abc.Sequence[float] | None = None, start: float | None = None, end: float | None = None) -> int\n\nShift keys by offset frames (all keys by default); refuses to land on another key. Returns how many moved.",
+   "ort": {
+    "doc": "Out-of-range types (before, after), None if not animated; set one name or a pair, where None keeps that side: constant, cycle, loop, ping_pong, linear, relative_repeat.",
+    "settable": true,
+    "type": "tuple[str, str] | None"
+   },
+   "path": {
+    "doc": "The track's path, or its parameter's name.",
+    "settable": false,
+    "type": "str"
+   },
+   "resample": "resample(self, start: float | None = None, end: float | None = None, step: float = 1.0) -> int\n\nAdd a key every step frames in start..end (default: the timeline), keeping the curve; returns keys per axis.",
+   "scale_keys": "scale_keys(self, factor: float, pivot: float | None = None, frames: collections.abc.Sequence[float] | None = None, start: float | None = None, end: float | None = None) -> int\n\nScale key times around pivot (default start, else the first key): scale_keys(2.0) doubles the timing.",
+   "tangents": "tangents(self, tangent: str | None = None, in_tangent: str | None = None, out_tangent: str | None = None, frames: collections.abc.Sequence[float] | None = None, start: float | None = None, end: float | None = None) -> int\n\nSet Bezier tangent types (all keys by default); returns how many keys changed: tangents('smooth', start=0, end=50).",
+   "tcb": "tcb(self, tension: float | None = None, continuity: float | None = None, bias: float | None = None, ease_to: float | None = None, ease_from: float | None = None, frames: collections.abc.Sequence[float] | None = None, start: float | None = None, end: float | None = None) -> int\n\nSet TCB key settings, 0-50 as in MAXScript (all keys by default); returns how many keys changed.",
+   "unwire": "unwire(self) -> None\n\nDisconnect this driven track's wire; it keeps a plain controller holding its current value.",
+   "validate_script": "validate_script(self, source: str, bindings: dict[str, _mx.Node | _mx.Track | tuple[_mx.Track, float] | _mx.Controller | float | int | bool | str | _mx.Point3 | tuple[float, float, float, float]] | None = None, frames: collections.abc.Sequence[float] | None = None) -> dict\n\nCheck a script on a copy of the controller, off the track, at frames (default the current one): output_type is float, position, rotation, scale or point3, samples are [(frame, value)], applied is False. bindings maps input names to a Node, Track, (Track, offset_frames), Controller or constant; None keeps the current inputs. The script returns internal units (radians, 0-1 for percentages); samples read like track.value(). Keys: {'expected_controller', 'output_type', 'samples', 'applied'}.",
+   "value": "value(self, frame: float | None = None) -> float | int | bool | _mx.Point3 | tuple[_mx.Point3, _mx.Point3, _mx.Point3, _mx.Point3] | list[float | int | bool | _mx.Point3] | None\n\nThe track's value at frame (default: the current one): a number, a Point3 (a rotation as Euler degrees), four Point3 rows for 'transform', None for a kind that is not read (point4). A parameter that is not animated gives its own value.",
+   "wire": "wire(self, driver: _mx.Track, expression: str, reverse: str | None = None) -> _mx.Controller\n\nDrive this track from driver (a Track) through expression, which names the driver by its sub-anim name: angle.wire(radius, 'Radius * 2'). reverse makes it two-way (the driver follows this track). Returns the wire controller."
+  }
+ },
+ "UnknownParam": {
+  "bases": [
+   "MaxError"
+  ],
+  "doc": "No parameter of that name.",
+  "members": {}
+ },
+ "Viewport": {
+  "bases": [],
+  "doc": "A viewport, resolved on every call: the user's active view, or the AGENT VIEWPORT.",
+  "members": {
+   "capture": "capture(self, method: str = 'auto', max_width: int = 1600, max_height: int = 0) -> _mx.Capture\n\nSave the view as it is to a PNG; method='window' grabs the window instead of the Nitrous buffer.",
+   "capture_frames": "capture_frames(self, frames: int | collections.abc.Sequence[int], view: str | _mx.Point3 = 'current', subject: _mx.Node | str | int | None = None, shading: str | None = None, edges: bool | None = None, method: str = 'auto', max_width: int = 1600, max_height: int = 0) -> _mx.Capture\n\nOne view over time in one strip: a frame count spread over the range or up to 12 frame numbers; a named view or an (x, y, z) eye direction is framed over all of them, 'current' keeps the view as it is; the time slider comes back: capture_frames(6), capture_frames([0, 10, 20], 'three_quarter').",
+   "capture_views": "capture_views(self, views: str | collections.abc.Sequence[str | _mx.Point3] | None = None, subject: _mx.Node | str | int | None = None, shading: str | None = None, edges: bool | None = None, method: str = 'auto', max_width: int = 1600, max_height: int = 0) -> _mx.Capture\n\nUp to 8 framed views in one grid (default front, right, back, top; also perspective, three_quarter, current, (x, y, z) eye directions); subject (a node, its name or handle) frames one hierarchy, shading smooth/flat/wireframe/clay for this capture; the view comes back after: capture_views(['front', 'three_quarter'], shading='clay', edges=True).",
+   "edges": {
+    "doc": "Whether edged faces show.",
+    "settable": false,
+    "type": "bool"
+   },
+   "eye": {
+    "doc": "Eye position (x, y, z).",
+    "settable": false,
+    "type": "_mx.Point3"
+   },
+   "fov": {
+    "doc": "Horizontal field of view in degrees; None for orthographic views.",
+    "settable": false,
+    "type": "float | None"
+   },
+   "set": "set(self, view: str = 'perspective', eye: _mx.Point3 | None = None, target: _mx.Point3 | None = None, frame: _mx.Node | str | collections.abc.Sequence[_mx.Node | str] | None = None, fov: float = 45.0, padding: float = 1.15, shading: str = 'smooth', edges: bool = False, grid: bool = False) -> None\n\nSet the whole view, defaults included: view (perspective, orthographic, front, back, left, right, top, bottom), eye/target, frame (nodes to fit), fov, shading (smooth, wireframe, flat), edges, grid: set('top', frame='Table'), set(eye=(300, -400, 250), target=(0, 0, 50)).",
+   "shading": {
+    "doc": "Visual style: smooth, flat, wireframe, clay, realistic, facets, hidden_line, ...",
+    "settable": false,
+    "type": "str"
+   },
+   "size": {
+    "doc": "(width, height) in pixels.",
+    "settable": false,
+    "type": "tuple[int, int]"
+   },
+   "target": {
+    "doc": "The point the view looks at and orbits: (x, y, z).",
+    "settable": false,
+    "type": "_mx.Point3"
+   },
+   "type": {
+    "doc": "perspective, orthographic, front, back, left, right, top, bottom, camera, light or other.",
+    "settable": false,
+    "type": "str"
+   }
+  }
+ },
+ "WrongThread": {
+  "bases": [
+   "MaxError"
+  ],
+  "doc": "Called off 3ds Max's main thread.",
+  "members": {}
+ },
+ "action_tables": {
+  "collection": "ActionTables"
+ },
+ "actions": "actions(pattern: str | None = None, table: str | None = None) -> list[_mx.Action]\n\nActions by wildcard menu text, description or category across tables: actions('*Isolate*').",
+ "agent_viewport": "agent_viewport(width: int = 1000, height: int = 740, minimized: bool = False) -> _mx.AgentViewport\n\nOpen the agent's own floating viewport (or restore it) and return it; the size applies when it first opens: av = agent_viewport().",
+ "animate": "animate(on: bool = True) -> _mx.AnimateMode\n\nwith animate(): edits create keys, like the Auto Key button.",
+ "at": "at(frame: float) -> _mx.AtTime\n\nwith at(frame): reads and edits happen at that frame; the time slider does not move.",
+ "backup_material_library": "backup_material_library(source: str = 'all', folder: str = '', path: str = '', prefix: str = '') -> list[dict[str, str | int | bool]]\n\nSave library, editor slots and both combined ('all') to timestamped .mat files; returns one {'source', 'path', 'count', 'saved', 'skipped', 'error'} per file, skipped with the reason in error when that library is empty.",
+ "capabilities": "capabilities() -> dict\n\nWhat this 3ds Max has: its version, the renderer in use and those installed, which known plugins are installed (plugins: forest_pack, forest_lite, tyflow, railclone, phoenix_fd, as bools) and class counts. Keys: {'max_version', 'renderer', 'renderers', 'plugins', 'material_classes', 'geometry_classes', 'modifier_classes'}.",
+ "capture_isolated": "capture_isolated(nodes: _mx.Node | str | collections.abc.Sequence[_mx.Node | str] | None = None) -> list[_mx.Capture]\n\nCapture each top-level hierarchy of the selection (or of nodes) alone, framed in the active view; instances share one image, and visibility and selection come back.",
+ "capture_screen": "capture_screen(target: str = 'screen', crop: tuple[int, int, int, int] | None = None, max_width: int = 1600, max_height: int = 0, desktop: bool = False) -> _mx.Capture\n\nSave an open frame buffer or editor window (vray_vfb, corona_vfb, fstorm_vfb, tyflow_editor) to a JPEG, or the primary monitor with desktop=True (only when the user asked: it shows other applications); crop=(x, y, w, h) in its pixels: capture_screen('vray_vfb').",
+ "changes": "changes(since: _mx.Mark | int) -> list[_mx.Change]\n\nPersistent scene edits after a Mark (or its seq), oldest first; selection changes are left out.",
+ "class_relationships": "class_relationships(pattern: str | None = None, superclass: str | None = None) -> list[dict[str, str | dict[str, list[str]]]]\n\nClasses whose parameters take nodes, materials, texmaps or other references: [{'class', 'superclass', 'accepts': {kind: [parameter names]}}], kind being node, material, texturemap, object or ref_target: class_relationships('*Scatter*', superclass='geometry').",
+ "classes": {
+  "collection": "Classes"
+ },
+ "contacts": "contacts(nodes: _mx.Node | str | collections.abc.Sequence[_mx.Node | str], against: _mx.Node | str | collections.abc.Sequence[_mx.Node | str] | None = None, tolerance: float = 0.0, near_gap: float = 0.0, include_separate: bool = False, max_faces: int = 0, time_budget: float = 0.0, max_pairs: int = 5000) -> dict\n\nEvaluated meshes that penetrate, intersect, touch or nearly touch, worst first: contacts(legs, against=[floor, seat]) checks each leg against those only. tolerance and near_gap default to 0.1 mm and 10 mm in scene units; depth is a lower and gap an upper bound, both from vertices. Nodes without a mesh are listed in 'skipped', and with max_faces those with more. Parts set against each other are touching, not intersecting. time_budget (seconds) stops the measuring, fewest faces first: 'complete' is then False and the pairs beyond it are unchecked. pairs are {'a', 'b', 'status', 'depth', 'gap', 'coplanar_faces', ...}, the last the faces that lie in a face of the other looking the same way and flicker; summary counts them by status. Keys: {'tolerance', 'near_gap', 'summary', 'pairs', 'open_meshes', 'skipped', 'candidate_pairs', 'complete'}.",
+ "create_mesh": "create_mesh(name: str, verts: collections.abc.Sequence[_mx.Point3], faces: collections.abc.Sequence[collections.abc.Sequence[int]], uvs: collections.abc.Sequence[collections.abc.Sequence[float]] | float | None = None, smooth: float = 0.0, material_ids: collections.abc.Sequence[int] | None = None, weld: float | None = None) -> _mx.Node\n\nCreate an Editable Poly from world vertices and polygons of 1-based vertex IDs, counterclockwise seen from outside, as one undo step: create_mesh('Tri', [(0, 0, 0), (10, 0, 0), (0, 10, 0)], [(1, 2, 3)]). uvs holds one (u, v) per vertex or per face corner, or is the size in scene units one repeat of a texture covers (box projection); smooth is the angle in degrees up to which neighbouring faces shade as one surface; material_ids holds one 1-based ID per face; weld joins points that close. Faces wound against their neighbours are turned round. Up to a million faces.",
+ "curve_create": "curve_create(definition: dict[str, dict | float | str], name: str = '', parameters: dict[str, float] | None = None) -> _mx.Node\n\nBuild a curve_model definition as an editable spline or quad cage centered on its bounds, saving the recipe for node.curve_update. definition and parameters are curve_preview's: {'curves': {name: curve}, 'output': {'kind': 'curve' | 'sweep' | 'loft', ...}} and {'width': 4}; mx.help('curve_model') has the grammar.",
+ "curve_preview": "curve_preview(definition: dict[str, dict | float | str], parameters: dict[str, float] | None = None) -> dict\n\nEvaluate a curve_model definition without touching the scene: counts, bounds and per-curve QA. definition={'curves': {name: curve}, 'output': {'kind': 'curve' | 'sweep' | 'loft', ...}, 'tolerance': 0.01}; parameters {'width': 4} are the numbers its expressions name. mx.help('curve_model') has the grammar of curves and outputs. Keys: {'kind', 'curves', 'alignment', 'bounds'?, 'notes', 'counts'}.",
+ "effects": {
+  "collection": "Effects"
+ },
+ "fetch": "fetch() -> None\n\nRestore what hold() held (Edit > Fetch), dropping the changes since; refuses a hold made elsewhere or for another scene.",
+ "file_info": "file_info(path: str | os.PathLike | collections.abc.Sequence[str | os.PathLike], objects: bool = False, classes: bool = False) -> dict | list[dict]\n\nA .max file's metadata without opening it: its path and size in bytes, the created and modified times (UTC), title, subject, author, comments and properties it holds, plus 'objects' (names) and 'classes' (plugin classes by kind) when asked. A list of paths gives a list of reports, where an unreadable file reports only its 'path' and 'error'. Keys: {'path', 'size'?, 'created'?, 'modified'?, 'title'?, 'subject'?, 'author'?, 'comments'?, 'properties'?, 'objects'?, 'classes'?, 'error'?}.",
+ "frame": "frame() -> float\n\nCurrent frame.",
+ "groups": {
+  "collection": "Groups"
+ },
+ "hold": "hold() -> None\n\nSave the scene to the hold buffer (Edit > Hold) for fetch().",
+ "import_file": "import_file(path: str | os.PathLike) -> list[_mx.Node]\n\nImport a file (FBX, OBJ, USD, ...) with its importer's defaults, no dialogs, and return the new nodes.",
+ "interfaces": {
+  "collection": "Interfaces"
+ },
+ "layers": {
+  "collection": "Layers"
+ },
+ "loft_mesh": "loft_mesh(name: str, sections: collections.abc.Sequence[collections.abc.Sequence[collections.abc.Sequence[float | str]]], parameters: dict[str, float] | None = None, *, profile_closed: bool = True, close_path: bool = False, caps: bool = False, reverse: bool = False) -> _mx.Node\n\nCreate a parametric quad loft (Editable Poly) through matched cross sections and return its node: loft_mesh('Rail', [[(0, 0, 0), ('w', 0, 0), ('w', 'd', 0)], [(0, 0, 'h'), ('w', 0, 'h'), ('w', 'd', 'h')]], {'w': 10, 'd': 4, 'h': 50}). Sections are lists of (x, y, z) points, the same count in corresponding order, in world space; coordinates are numbers or expressions over parameters (+ - * / % **, sin/cos in radians, sqrt, abs, min, max, pi). profile_closed wraps each section, close_path joins the last section to the first, caps adds end faces (closed profiles, open path), reverse flips the winding.",
+ "macros": {
+  "collection": "Macros"
+ },
+ "mark": "mark() -> _mx.Mark\n\nMark the change journal: m = mark(); later, changes(m) lists the edits since and patch(ops, expected=m) refuses to run if there were any.",
+ "material_classes": "material_classes(pattern: str | None = None) -> list[str]\n\nMaterial class names materials.new() takes: material_classes('*PBR*').",
+ "material_library": "material_library() -> list[_mx.Material | _mx.Texmap]\n\nThe current material library (currentMaterialLibrary): Materials and Texmaps.",
+ "materials": {
+  "collection": "Materials"
+ },
+ "maxscript": "maxscript(code: str) -> str\n\nEvaluate MAXScript; returns the result as text.",
+ "medit_materials": "medit_materials() -> list[_mx.Material | _mx.Texmap | None]\n\nThe 24 Compact Material Editor slots (meditMaterials), None where empty.",
+ "merge": "merge(path: str | os.PathLike, names: str | collections.abc.Sequence[str] | None = None, duplicates: str = 'rename', materials: str = 'rename') -> list[_mx.Node]\n\nMerge a .max file's objects (all, or names) and return the new nodes. Name clashes: duplicates='rename', 'skip', 'merge' (keep both) or 'delete_old'; materials='rename', 'scene' or 'merged'.",
+ "native": "native(type: str, **args) -> object\n\nRun one of the bridge's handlers in-process: native('scene_delta', ...). Returns its reply as Python values.",
+ "nodes": {
+  "collection": "Nodes"
+ },
+ "osl": "osl(code: str, name: str = '', **params) -> _mx.Texmap\n\nCompile OSL code into an OSLMap and set its shader parameters; name defaults to the shader's.",
+ "osl_info": "osl_info(shader: str) -> dict\n\nCompile an OSL shader (a .osl path or a name in 3ds Max's OSL folder) in a temporary map: params as describe() lines and outputs as (name, type). Keys: {'shader', 'path', 'params', 'outputs'}.",
+ "overview": "overview() -> dict\n\nScene summary: object, hidden, frozen and root counts, nodes per class, material and modifier counts, layers in use. class_counts, materials and modifiers are {name: count}. Keys: {'object_count', 'hidden_count', 'frozen_count', 'root_count', 'class_counts', 'materials', 'modifiers', 'layers'}.",
+ "patch": "patch(ops: collections.abc.Sequence[dict], expected: _mx.Mark | int | None = None, dry_run: bool = False, label: str = 'MCP Scene Patch') -> dict\n\nValidate, then apply node edits as one undo step, all or nothing: patch([{'op': 'rename', 'target': n, 'name': 'Wall'}, {'op': 'transform', 'target': 'Box001', 'move': (0, 0, 10)}]). Ops: rename (name); transform (relative move, rotate in degrees, scale; coordinate_system 'world' or 'local'); set_flags (hidden, frozen, renderable, cast_shadows, receive_shadows); set_parent (parent: a node or None, keep_transform). expected=mark() taken earlier (or its scene_seq) refuses a scene changed since; dry_run=True validates only. A target or parent is a node as resolve() takes it. The report's status is preflight (a dry run), applied, noop, or partial when a transform controller ignored part of an edit (listed in ignored); operations holds one entry per operation, touched the nodes, scene_seq and activity_seq the journal's before and after. Keys: {'dry_run', 'status', 'scene_seq', 'activity_seq', 'journal', 'counts', 'operations', 'transaction', 'touched', 'warnings'?, 'ignored'?, 'journal_event_count'?, 'undo_label'?}.",
+ "plugin_patch": "plugin_patch(edits: collections.abc.Iterable[tuple[dict, dict]], all_instances: bool = False) -> dict\n\nPatch several objects in one guarded undo step: plugin_patch([(s1, {'multiplier': 2}), (s2, {'size': 5})]). properties lists {'owner', 'name', 'before', 'value'} per edit. Keys: {'status', 'verification', 'transaction', 'properties'}.",
+ "plugins": {
+  "collection": "Plugins"
+ },
+ "raycast": "raycast(origin: _mx.Point3, direction: _mx.Point3, nodes: _mx.Node | str | collections.abc.Sequence[_mx.Node | str] | None = None, max_distance: float = 0.0) -> _mx.Hit | None\n\nThe first surface a ray meets as a Hit (node, point, normal, distance), or None: raycast((0, 0, 100), (0, 0, -1), floor). Evaluated meshes, both sides of a face, the normal toward the origin; without nodes, all visible geometry.",
+ "redraw": "redraw() -> None\n\nRedraw the viewports.",
+ "rename": "rename(renames: dict) -> list[_mx.Node]\n\nRename nodes as one undo step, all or nothing: rename({'Box001': 'Wall_A', node: 'Wall_B'}); refuses names that would be shared.",
+ "render": "render(width: int | None = None, height: int | None = None, output: str = '') -> _mx.RenderJob\n\nQueue a production render of the active view at the time slider's frame; it starts when this script returns, or now with .wait(): render(output='C:/r/a.png').wait(). Size defaults to Render Setup's.",
+ "render_jobs": {
+  "collection": "RenderJobs"
+ },
+ "reset": "reset() -> None\n\nReset to an empty scene (File > Reset); refuses while the scene has work that was never saved.",
+ "resolve": "resolve(ref: _mx.Node | str | int | dict[str, str | int]) -> _mx.Node\n\nNode by '/Parent/Child' path, name, handle or Node, or by a {'handle', 'name', 'path'} dict whose parts must agree.",
+ "save": "save() -> str\n\nSave the scene to its own file and return the path; an untitled scene raises (never Save As).",
+ "scene_color": "scene_color(color: _mx.Color | str) -> _mx.Color\n\nWhat a '#rrggbb' screen color becomes in a color parameter: its scene-linear (r, g, b), for arithmetic on it. Numbers come back as they are.",
+ "scene_file": "scene_file() -> str | None\n\nPath of the open .max file, or None while the scene is untitled.",
+ "scene_info": "scene_info() -> dict\n\nThe open scene: its file (None while untitled), whether it has unsaved changes, its object count and the faces of the evaluated meshes, triangulated. Keys: {'file', 'unsaved', 'objects', 'faces'}.",
+ "scene_patterns": "scene_patterns() -> dict\n\nHow the scene combines classes: classes, modifier stacks and material, modifier and texmap pairings, by 3ds Max's display names. Every entry but total_nodes is {pattern: count}, most common first. Keys: {'total_nodes', 'geometry_classes', 'material_classes', 'modifier_classes', 'texmap_classes', 'modifier_stacks', 'material_on_geometry', 'modifier_on_geometry', 'texmap_in_material'}.",
+ "scene_qa": "scene_qa(checks: str | collections.abc.Sequence[str] | None = None, nodes: _mx.Node | str | collections.abc.Sequence[_mx.Node | str] | None = None, fix: str | collections.abc.Sequence[str] | None = None, dry_run: bool = False, expected: _mx.Mark | int | None = None, far_from_origin: float | None = None) -> dict\n\nScan scene hygiene (names, transforms, hierarchy, groups, timeline; no mesh checks) or repair it: scene_qa(fix=['name_collisions', 'empty_names']). checks and fix take one name or a list; nodes= limits the scope; expected= guards a fix as in patch(). A scan reports summary and issues [{'code', 'severity', 'message', 'node'?, 'details'?}]; a fix reports the scan before and what it planned (dry_run=True) or applied, with the scan after. Keys: {'action', 'mesh_checks_included', 'scope'?, 'scene_seq'?, 'scanned_nodes'?, 'checks'?, 'summary'?, 'issues'?, 'truncated'?, 'timeline'?, 'dry_run'?, 'scene_seq_before'?, 'scene_seq_after'?, 'fixes'?, 'before'?, 'planned'?, 'applied_count'?, 'applied'?, 'after'?, 'status'?, 'warnings'?}.",
+ "search_max_files": "search_max_files(folder: str | os.PathLike, pattern: str = '*', recursive: bool = True) -> list[dict[str, str | int | list[str]]]\n\nThe .max files under folder with objects named like pattern: [{'path', 'objects', 'names'}], objects being the file's object count and names the ones that match: search_max_files('D:/lib', 'chair*'); then merge(hit['path'], hit['names']).",
+ "selection": {
+  "collection": "Selection"
+ },
+ "selection_sets": {
+  "collection": "SelectionSets"
+ },
+ "set_frame": "set_frame(frame: float) -> None\n\nMove the time slider.",
+ "smart_import": "smart_import(path: str | os.PathLike, texture_folder: str | os.PathLike | None = None, recursive: bool = True, grid_spacing: float | None = None, lod_filter: str = 'lod0', name_pattern: str = '', exclude_pattern: str = '', material_class: str = 'OpenPBR_Material', bindings: collections.abc.Mapping[str, str] | None = None, displacement: bool = False, dry_run: bool = False) -> dict\n\nImport an asset file, or the mesh files under a folder, and give every material slot the importer made a material_class material from the texture set that slot belongs to: the maps it references (plus the maps of that set the format dropped: metalness, roughness or a packed ORM, normal, bump, opacity, height, emission), else a set its name matches, else, when no slot of the file references or names a set, the file's own match by name; with none, its own colour, roughness and metalness (glass by name: transmissive). Slots of a Multi/Sub-Object are bound one by one and stay in place. .gltf/.glb import with Khronos' KHRglTFImporter and keep the materials it builds, as .max merges and USD keep theirs; MaterialX surfaces authored in a USD file (standard_surface, open_pbr_surface), which the USD importer leaves out, become OpenPBR_Material unless material_class is 'keep', and a USD or glTF mesh that still has no material is named in warnings. A file whose nodes are in the scene (user property mx_import_source) is skipped. grid_spacing lays the files out on an XY grid; None keeps their positions. material_class: OpenPBR_Material, MaterialX (an OpenPBR_Material whose textures, USD's included, are the MaterialX OSL nodes USD for 3ds Max ships; normals go to geometry_normal_map), PhysicalMaterial, ai_standard_surface, RS_Standard_Material, VRayMtl, CoronaPhysicalMtl, FStorm, FStormPBR, Octane, or 'keep' (the importer's own). bindings routes slots by material name glob (the longest match wins): {'*_lens': 'glass', 'Body*': 'camera_01_body', 'Decal': 'keep'}, a value being a texture set, 'glass', 'constant' or 'keep'. displacement=True also wires height maps (off by default: an unscaled height map can tear a mesh apart). dry_run=True lists each file's importer and texture sets without importing: {'plan', 'skipped', 'lod_skipped', 'filtered_out'}. Each imported entry is {'path', 'name', 'importer', 'nodes', 'materials', 'mtlx', 'warnings'}, each material {'authored', 'authored_class', 'bind' (referenced, set, file_set, glass, constant or authored), 'texture_set', 'maps', 'slots' [(node, sub-material index or None)], 'reason', 'material' (the Material now in those slots), 'class', 'wired', 'skipped', 'constants', 'error'?}. Keys: {'imported', 'skipped', 'failed', 'unused_texture_sets', 'warnings', 'lod_skipped', 'filtered_out'}.",
+ "spline": "spline(points: collections.abc.Sequence[_mx.Knot | _mx.Point3 | dict[str, _mx.Point3 | str | None]], name: str = '', closed: bool = False, knot: str = 'smooth', center_pivot: bool = False) -> _mx.Node\n\nCreate an editable spline from world points, dicts or Knots: spline([(0, 0, 0), (40, 0, 0), (40, 30, 0)], 'Rail', knot='corner'). knot: corner, smooth, bezier, bezier_corner or bounded (short handles that do not overshoot). At least two entries; a dict is {'pos', 'type', 'in_vec', 'out_vec', 'seg'} with only 'pos' required, and a bezier or bezier_corner knot needs both handles.",
+ "state_sets": {
+  "collection": "StateSets"
+ },
+ "texmap_classes": "texmap_classes(pattern: str | None = None) -> list[str]\n\nTexture map class names texmaps.new() takes: texmap_classes('*bitmap*').",
+ "texmaps": {
+  "collection": "Texmaps"
+ },
+ "timeline": "timeline(start: float | None = None, end: float | None = None, fps: int | None = None) -> tuple[float, float, int]\n\nAnimation range and frame rate: (start, end, fps); pass any to change it.",
+ "undo": "undo() -> str | None\n\nUndo the last scene operation; returns the undo entry's name ('' if unnamed), or None when nothing was undone. In a run_python script, what the script changed so far becomes its own undo step first, so undo() undoes that, or the step before the script when it has changed nothing yet.",
+ "viewport": "viewport(source: str = 'auto') -> _mx.Viewport | _mx.AgentViewport\n\nThe AGENT VIEWPORT while it is open (an AgentViewport), else the user's active view (a Viewport); source='active' or 'agent' picks one: viewport().capture()."
+}

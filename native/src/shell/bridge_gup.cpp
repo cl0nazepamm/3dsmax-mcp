@@ -211,6 +211,7 @@ DWORD MCPBridgeShellGUP::Start() {
     StartPipe();
     SceneJournal::Register();
     MainThreadExecutor::SetAfterWork([] { SceneJournal::FlushPending(); });
+    MainThreadExecutor::SetHold(RenderHost::Rendering);
 
     // Render automation: hook NOTIFY_POST_RENDER so render_start jobs emit a
     // filesystem done-signal at the real completion event (no polling).
@@ -227,6 +228,7 @@ void MCPBridgeShellGUP::Stop() {
     executor_.StopAccepting();
     AgentViewport::Shutdown(true);
     MainThreadExecutor::SetAfterWork(nullptr);
+    MainThreadExecutor::SetHold(nullptr);
     SceneJournal::Unregister();
     RenderHost::UnregisterNotifications();
 

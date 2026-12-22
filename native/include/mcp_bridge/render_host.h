@@ -11,6 +11,8 @@ void UnregisterNotifications();
 
 // True with the id while a job is armed.
 bool ActiveJob(std::string& jobId);
+// Whether a render runs, live previews aside. Main thread only.
+bool Rendering();
 // Arms the next render's done-signal.
 void Arm(const std::string& jobId, const std::string& output, const std::string& signalPath,
          int framesExpected);

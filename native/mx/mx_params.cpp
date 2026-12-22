@@ -120,10 +120,18 @@ std::optional<ParamRef> FindParam(Animatable* owner, const std::string& name) {
                        " Parameters: " + Join(names));
 }
 
+// outer_amount for outerAmount, when nothing has the name as written.
+static std::optional<ParamRef> FindLoose(Animatable* owner, const std::string& name) {
+    const auto found = ParamCodec::FindLoose(owner, name);
+    if (!found) return std::nullopt;
+    return ParamRef{found->block, found->def};
+}
+
 ParamRef RequireParam(Animatable* owner, const std::string& name) {
     if (auto ref = FindParam(owner, name)) return *ref;
     if (MxsGet(owner, name, Now()))
         throw BadParam("'" + name + "' is a MAXScript property, not a parameter, so it has no track here");
+    if (auto ref = FindLoose(owner, name)) return *ref;
     ThrowUnknown(owner, name);
 }
 
@@ -133,6 +141,7 @@ nb::object GetValue(Animatable* owner, const std::string& name, TimeValue t) {
     if (Control* control = ParamCodec::FindSubControl(owner, name))
         return ToPython(Codec([&] { return ParamCodec::SubControlGet(control, t); }));
     if (auto value = MxsGet(owner, name, t)) return *value;
+    if (auto ref = FindLoose(owner, name)) return GetParam(*ref, t);
     ThrowUnknown(owner, name);
 }
 
@@ -241,11 +250,11 @@ static void SetOne(const ParamRef& ref, TimeValue t, nb::handle value, int index
             Point4 p(xs[0], xs[1], xs[2], xs[3]); ok = pb->SetValue(id, t, p, index); break;
         }
         case TYPE_RGBA: {
-            const auto xs = Floats(value, 3, 4, what);
+            const auto xs = SceneColorFloats(value, what);
             Color c(xs[0], xs[1], xs[2]); ok = pb->SetValue(id, t, c, index); break;
         }
         case TYPE_FRGBA: {
-            const auto xs = Floats(value, 3, 4, what);
+            const auto xs = SceneColorFloats(value, what);
             AColor c(xs[0], xs[1], xs[2], xs.size() > 3 ? xs[3] : 1.0f); ok = pb->SetValue(id, t, c, index); break;
         }
         case TYPE_STRING: case TYPE_FILENAME: {
@@ -268,7 +277,7 @@ static void SetOne(const ParamRef& ref, TimeValue t, nb::handle value, int index
 }
 
 void SetParam(Animatable* owner, const std::string& name, nb::handle value, TimeValue t) {
-    const std::optional<ParamRef> found = FindParam(owner, name);
+    std::optional<ParamRef> found = FindParam(owner, name);
     if (!found) {
         if (Control* control = ParamCodec::FindSubControl(owner, name)) {
             const nlohmann::json input = FromPython(value);
@@ -277,10 +286,22 @@ void SetParam(Animatable* owner, const std::string& name, nb::handle value, Time
             return;
         }
         if (MxsSet(owner, name, value, t)) return;
-        ThrowUnknown(owner, name);
+        found = FindLoose(owner, name);
+        if (!found) ThrowUnknown(owner, name);
     }
+    const ParamCodec::Ref asked{found->block, found->def};
+    const bool map = nb::isinstance<TexmapRef>(value) || [&] {
+        Animatable* anim = FromPymxs(value);
+        return anim && anim->SuperClassID() == TEXMAP_CLASS_ID;
+    }();
+    const auto slot = map ? ParamCodec::MapSlot(owner, asked) : std::nullopt;
+    if (slot) found = ParamRef{slot->block, slot->def};
     const ParamRef ref = *found;
     const std::string what = ParamName(ref.block, *ref.def);
+    if (slot) {
+        SetOne(ref, t, value, 0, what);
+        return ParamCodec::ConnectMapSlot(owner, asked, t);
+    }
     if (!(ref.def->type & TYPE_TAB)) return SetOne(ref, t, value, 0, what);
     if (!nb::isinstance<nb::list>(value) && !nb::isinstance<nb::tuple>(value))
         throw BadParam(what + " is a list parameter; pass a list");
@@ -325,7 +346,8 @@ static std::vector<std::string> Describe(const Params& p, const std::string& que
 
 void BindParams(nb::module_& m) {
     nb::class_<Params>(m, "Params",
-        "Parameters by name: p.radius, p['radius'] = 10. Angles in degrees, percentages 0-100, colors 0-1, "
+        "Parameters by name: p.radius, p['radius'] = 10, p.outer_amount for outerAmount. Angles in degrees, "
+        "type percent 0-100, float as stored, colors 0-1 or '#rrggbb', "
         "named choices by name (p.BendAxis = 'x'), gizmos as {'position', 'rotation', 'scale'}. "
         "p.describe() lists them with ranges and choices.")
         .def("__getattr__", [](const Params& p, const std::string& name) -> nb::object {
@@ -345,7 +367,7 @@ void BindParams(nb::module_& m) {
         .def("__contains__", [](const Params& p, const std::string& name) {
             Animatable* owner = ParamOwner(p);
             return FindParam(owner, name).has_value() || ParamCodec::FindSubControl(owner, name) != nullptr ||
-                   MxsGet(owner, name, Now()).has_value();
+                   MxsGet(owner, name, Now()).has_value() || FindLoose(owner, name).has_value();
         })
         .def("keys", [](const Params& p) { return AllNames(ParamOwner(p)); },
             "Parameter names, then transform/point subanims (gizmo, center), then MAXScript properties that are not parameters.")
@@ -371,7 +393,8 @@ void BindParams(nb::module_& m) {
             }, "query"_a = "",
             "describe() as a list of dicts. Each has name, type and source (paramblock2, subanim or maxscript), and "
             "where they apply value, default, range, choices (with choices_source, and choice for the current one), "
-            "label, list, takes, animatable, read_only and controller.")
+            "units ('1 = 100%': a fraction the UI shows as a percentage), label, list, takes, animatable, read_only and "
+            "controller.")
         .def("track", [](const Params& p, const std::string& name) {
             const ParamRef ref = RequireParam(ParamOwner(p), name);
             return Track{p.node, p.owner, ParamName(ref.block, *ref.def), true};
