@@ -9,7 +9,7 @@
 
 This is the unofficial 3ds Max MCP server and plugin. [Model Context Protocol](https://modelcontextprotocol.io).
 
-**Current release: 2.1.0** — see [CHANGELOG.md](docs/CHANGELOG.md).
+**Current release: 2.2.0** — see [CHANGELOG.md](docs/CHANGELOG.md).
 
 ## Features
 
@@ -26,7 +26,7 @@ This is the unofficial 3ds Max MCP server and plugin. [Model Context Protocol](h
 
 ## Quick start
 
-1. Run `3dsmax-mcp-2.1.0-Setup.exe`, select your clients and install.
+1. Run `3dsmax-mcp-2.2.0-Setup.exe`, select your clients and install.
 2. Open 3ds Max and restart your AI client.
 
 The installer includes Python and it's dependencies.
