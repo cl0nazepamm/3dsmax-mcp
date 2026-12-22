@@ -11,6 +11,10 @@ This is the unofficial 3ds Max MCP server and plugin. [Model Context Protocol](h
 
 **Current release: 2.2.0** — see [CHANGELOG.md](docs/CHANGELOG.md).
 
+**Community:** I've made a new discord server for discussion, bug reports and new ideas! [Discord](https://discord.gg/NqDkpymjWr).
+
+## Features
+
 ## Features
 
 - **Python API** — the agent writes Python against the `mx` API instead of picking from a long tool list.
