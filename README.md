@@ -7,20 +7,17 @@
   </picture>
 </p>
 
-This is the unofficial 3ds Max MCP server and plugin. [Model Context Protocol](https://modelcontextprotocol.io).
-
-**Current release: 2.2.0** — see [CHANGELOG.md](docs/CHANGELOG.md).
+This is the unofficial 3ds Max MCP server and plugin. It offers extended 3ds Max coverage and supports older versions.
 
 **Community:** I've made a new discord server for discussion, bug reports and new ideas! [Discord](https://discord.gg/NqDkpymjWr).
 
 ## Features
 
-- **Python API** — the agent writes Python against the `mx` API instead of picking from a long tool list.
-- **Native Bridge** — only 2023-2027 versions.
+- **Python API** — the agent writes Python against the `mx` API instead of picking from a long tool list. Cost is about ~2k tokens of context. 
+- **Native Bridge** — Plugin supports 2023-2027 versions.
 - **Extended plugin coverage** It supports many 3rd party plugins including tyFlow.
-- **Orchestration support (wip):** Can run multiple agents with their own undo
+- **Orchestration support (wip):** Can run multiple agents with their own undo.
 - **Live feedback:** `print()` output, `result`, viewport captures and renders.
-- **Code Mode** The agent sees one working tool, `run_python`, ~2k tokens of context instead of ~103k for the full tool list
 
 ## Quick start
 
