@@ -96,10 +96,6 @@ int Dispatch(const char* requestJson, size_t requestLen, const char* clientSessi
     return 1;
 }
 
-void ReleaseSession(const char* clientSessionId) noexcept {
-    try { NativeHandlers::ReleaseSceneDeltaSession(clientSessionId ? clientSessionId : ""); } catch (...) {}
-}
-
 // "mcp_core <version> (linked <UTC time>)": the link time of the module that
 // holds this code, so every rebuild reports a new stamp after a reload.
 std::string BuildStamp() {
@@ -131,7 +127,6 @@ const McpCoreApi& CoreApi() {
         &Initialize,
         &Shutdown,
         &Dispatch,
-        &ReleaseSession,
     };
     return api;
 }

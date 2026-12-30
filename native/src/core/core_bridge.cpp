@@ -88,99 +88,55 @@ std::string RunOnMainThread(const std::function<std::string()>& work) {
     return HostExecutor().ExecuteSync(work);
 }
 
-// ── SceneJournal ─────────────────────────────────────────────────
-namespace SceneJournal {
+// ── SceneChanges ─────────────────────────────────────────────────
+namespace SceneChanges {
+
+unsigned long long Seq() {
+    unsigned long long seq = 0;
+    RunOnMainThread([&]() -> std::string {
+        const McpHostApi& host = Host();
+        std::string error;
+        Check(host.sceneChangesSeq(host.ctx, &seq, McpStringSink(error)), error);
+        return {};
+    });
+    return seq;
+}
+
+void Note(const std::string& type, const nlohmann::json& details) {
+    RunOnMainThread([&]() -> std::string {
+        const McpHostApi& host = Host();
+        const std::string text = details.dump();
+        std::string error;
+        Check(host.sceneChangesNote(host.ctx, type.data(), type.size(), text.data(), text.size(),
+                                    McpStringSink(error)), error);
+        return {};
+    });
+}
+
+nlohmann::json Since(unsigned long long since) {
+    return nlohmann::json::parse(RunOnMainThread([&]() -> std::string {
+        const McpHostApi& host = Host();
+        std::string out, error;
+        Check(host.sceneChangesSince(host.ctx, since, McpStringSink(out), McpStringSink(error)), error);
+        return out;
+    }));
+}
 
 void Reset() {
-    const McpHostApi& host = Host();
-    std::string error;
-    Check(host.journalReset(host.ctx, McpStringSink(error)), error);
+    RunOnMainThread([]() -> std::string {
+        const McpHostApi& host = Host();
+        std::string error;
+        Check(host.sceneChangesReset(host.ctx, McpStringSink(error)), error);
+        return {};
+    });
 }
 
 unsigned long long Epoch() {
     const McpHostApi& host = Host();
-    unsigned long long epoch = 0;
-    std::string error;
-    Check(host.journalEpoch(host.ctx, &epoch, McpStringSink(error)), error);
-    return epoch;
+    return host.sceneChangesEpoch(host.ctx);
 }
 
-bool IsRegistered() {
-    const McpHostApi& host = Host();
-    return host.journalIsRegistered(host.ctx) != 0;
-}
-
-bool FlushPending() {
-    const McpHostApi& host = Host();
-    int flushed = 0;
-    std::string error;
-    Check(host.journalFlushPending(host.ctx, &flushed, McpStringSink(error)), error);
-    return flushed != 0;
-}
-
-unsigned long long CurrentSeq() {
-    const McpHostApi& host = Host();
-    unsigned long long seq = 0;
-    std::string error;
-    Check(host.journalCurrentSeq(host.ctx, &seq, McpStringSink(error)), error);
-    return seq;
-}
-
-unsigned long long CurrentMutationSeq() {
-    const McpHostApi& host = Host();
-    unsigned long long seq = 0;
-    std::string error;
-    Check(host.journalCurrentMutationSeq(host.ctx, &seq, McpStringSink(error)), error);
-    return seq;
-}
-
-unsigned long long AppendSynthetic(const std::string& type, const nlohmann::json& details) {
-    const McpHostApi& host = Host();
-    const std::string text = details.dump();
-    unsigned long long seq = 0;
-    std::string error;
-    Check(host.journalAppendSynthetic(host.ctx, type.data(), type.size(), text.data(), text.size(), &seq,
-                                      McpStringSink(error)), error);
-    return seq;
-}
-
-nlohmann::json ChangesSince(unsigned long long since, size_t limit) {
-    const McpHostApi& host = Host();
-    std::string out, error;
-    Check(host.journalChangesSince(host.ctx, since, limit, McpStringSink(out), McpStringSink(error)), error);
-    return nlohmann::json::parse(out);
-}
-
-nlohmann::json MutationChangesSince(unsigned long long since, size_t limit) {
-    const McpHostApi& host = Host();
-    std::string out, error;
-    Check(host.journalMutationChangesSince(host.ctx, since, limit, McpStringSink(out), McpStringSink(error)),
-          error);
-    return nlohmann::json::parse(out);
-}
-
-}  // namespace SceneJournal
-
-// ── SceneDeltaCursors ────────────────────────────────────────────
-namespace SceneDeltaCursors {
-
-bool Get(const std::string& session, Cursor& cursor) {
-    const McpHostApi& host = Host();
-    int found = 0;
-    std::string error;
-    Check(host.sceneDeltaGetCursor(host.ctx, session.data(), session.size(), &found, &cursor.journalSeq,
-                                   &cursor.epoch, McpStringSink(error)), error);
-    return found != 0;
-}
-
-void Set(const std::string& session, const Cursor& cursor) {
-    const McpHostApi& host = Host();
-    std::string error;
-    Check(host.sceneDeltaSetCursor(host.ctx, session.data(), session.size(), cursor.journalSeq, cursor.epoch,
-                                   McpStringSink(error)), error);
-}
-
-}  // namespace SceneDeltaCursors
+}  // namespace SceneChanges
 
 // ── DialogWatch ──────────────────────────────────────────────────
 namespace DialogWatch {

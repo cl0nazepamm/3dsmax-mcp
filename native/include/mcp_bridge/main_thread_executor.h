@@ -54,13 +54,6 @@ public:
     static void DisableDirectMode();
     static bool IsDirectMode();
 
-    // Run on the main thread after each piece of queued work, before its caller
-    // resumes. The bridge delivers the node events that work queued, so its reply
-    // leaves with the scene journal current and a read on a pipe thread right
-    // behind it (scene_delta) sees the change; Max delivers them on its own only
-    // when it next idles. Set before work arrives.
-    static void SetAfterWork(void (*hook)()) { s_after_work_.store(hook, std::memory_order_release); }
-
     // Whether 3ds Max is in the middle of something no request may run inside: a
     // render its user started pumps messages, and with them our requests. The
     // queue waits while this says so. Asked on the main thread only.
@@ -242,7 +235,6 @@ private:
     static std::deque<std::shared_ptr<WorkItem>> s_queue_;
     static std::chrono::steady_clock::duration s_stretch_;  // requests' time since the last turn
     static long long s_turn_since_ms_;                      // SteadyNowMs(); 0 = not Max's turn
-    static std::atomic<void (*)()> s_after_work_;
     static std::atomic<bool (*)()> s_hold_;
     static std::atomic<bool> s_held_;
 

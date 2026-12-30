@@ -2,7 +2,7 @@
 
 3ds Max for agents, bound from the SDK: the scene's nodes, parameters, modifiers, materials and animation, and modeling, viewport, file and plugin work on them. Lights, cameras and renders are mx.render_setup, the same on every renderer.
 
-Build `b20261222180713`, 3ds Max SDK 2027.
+Build `v2_2_0`, 3ds Max SDK 2027.
 
 ## Collections
 
@@ -179,7 +179,7 @@ Save an open frame buffer or editor window (vray_vfb, corona_vfb, fstorm_vfb, ty
 
 ### `changes(since: _mx.Mark | int) -> list[_mx.Change]`
 
-Persistent scene edits after a Mark (or its seq), oldest first; selection changes are left out.
+What was edited since a Mark (or its scene_seq), one Change per node, the oldest node first: the net result, so a node that came and went is not listed. Objects that only moved along with their parent are not listed either. Asking again gives the same answer.
 
 ### `class_relationships(pattern: str | None = None, superclass: str | None = None) -> list[dict[str, str | dict[str, list[str]]]]`
 
@@ -227,7 +227,7 @@ Create a parametric quad loft (Editable Poly) through matched cross sections and
 
 ### `mark() -> _mx.Mark`
 
-Mark the change journal: m = mark(); later, changes(m) lists the edits since and patch(ops, expected=m) refuses to run if there were any.
+Mark this point in the scene's edits: m = mark(); later, also in another script, changes(m) says what was edited since, by anyone, and patch(ops, expected=m) refuses to run if anything was.
 
 ### `material_classes(pattern: str | None = None) -> list[str]`
 
@@ -267,7 +267,7 @@ Scene summary: object, hidden, frozen and root counts, nodes per class, material
 
 ### `patch(ops: collections.abc.Sequence[dict], expected: _mx.Mark | int | None = None, dry_run: bool = False, label: str = 'MCP Scene Patch') -> dict`
 
-Validate, then apply node edits as one undo step, all or nothing: patch([{'op': 'rename', 'target': n, 'name': 'Wall'}, {'op': 'transform', 'target': 'Box001', 'move': (0, 0, 10)}]). Ops: rename (name); transform (relative move, rotate in degrees, scale; coordinate_system 'world' or 'local'); set_flags (hidden, frozen, renderable, cast_shadows, receive_shadows); set_parent (parent: a node or None, keep_transform). expected=mark() taken earlier (or its scene_seq) refuses a scene changed since; dry_run=True validates only. A target or parent is a node as resolve() takes it. The report's status is preflight (a dry run), applied, noop, or partial when a transform controller ignored part of an edit (listed in ignored); operations holds one entry per operation, touched the nodes, scene_seq and activity_seq the journal's before and after. Keys: {'dry_run', 'status', 'scene_seq', 'activity_seq', 'journal', 'counts', 'operations', 'transaction', 'touched', 'warnings'?, 'ignored'?, 'journal_event_count'?, 'undo_label'?}.
+Validate, then apply node edits as one undo step, all or nothing: patch([{'op': 'rename', 'target': n, 'name': 'Wall'}, {'op': 'transform', 'target': 'Box001', 'move': (0, 0, 10)}]). Ops: rename (name); transform (relative move, rotate in degrees, scale; coordinate_system 'world' or 'local'); set_flags (hidden, frozen, renderable, cast_shadows, receive_shadows); set_parent (parent: a node or None, keep_transform). expected=mark() taken earlier (or its scene_seq) refuses a scene changed since; dry_run=True validates only. A target or parent is a node as resolve() takes it. The report's status is preflight (a dry run), applied, noop, or partial when a transform controller ignored part of an edit (listed in ignored); operations holds one entry per operation, touched the nodes, scene_seq the edit count before and after. Keys: {'dry_run', 'status', 'scene_seq', 'counts', 'operations', 'transaction', 'touched', 'warnings'?, 'ignored'?, 'undo_label'?}.
 
 ### `plugin_patch(edits: collections.abc.Iterable[tuple[dict, dict]], all_instances: bool = False) -> dict`
 
@@ -439,14 +439,12 @@ A saved image: open(capture.path) or os.fspath(capture); width, height, and what
 
 ### Change
 
-A journal entry (a snapshot): seq, scene_seq, type ('added', 'name_changed', 'deleted', ...), node, name (when it happened), details.
+What happened to one node since a mark(): node, name, what (['transform', 'material'], ['added'], ...).
 
-- `.details` (dict[str, int | str | list[int]] | None): What else the event recorded, as a dict, or None: a 'scene_patch' event holds operation_count, changed_count and handles, a 'plugin_patch' event created and...
-- `.name` (str): The node's name when it happened; '' for an event without a node.
-- `.node` (_mx.Node | None): The node the event is about, or None; a deleted node's raises NotFound when used.
-- `.scene_seq` (int): The scene's edit count once this event had happened.
-- `.seq` (int): The event's number in the journal; pass a Mark or this to changes(since).
-- `.type` (str): What happened: 'added', 'deleted', 'name_changed', 'selection_changed', ...
+- `.details` (dict[str, int | str] | None): None for a node's change. An edit no node reports has a dict: 'plugin_patch' created and properties (counts), 'assign_renderer' renderer.
+- `.name` (str): The node's name now, a deleted node's last one; '' when 3ds Max has dropped it, or without a node.
+- `.node` (_mx.Node | None): The node, or None for an edit no node reports; a deleted node's raises NotFound when used.
+- `.what` (list[str]): Its changes: 'added' or 'deleted' alone, or any of 'name', 'transform', 'geometry', 'modifiers', 'material', 'parent', 'layer', 'group', 'visibility', 'froze...
 
 ### ClassInfo
 
@@ -611,10 +609,9 @@ A macroscript: name, category, tooltip, text, file, run().
 
 ### Mark
 
-A point in the scene's change journal: seq counts every event, scene_seq only persistent edits.
+A point in the scene's edits, from mark(): give it to changes() or as expected=.
 
-- `.scene_seq` (int): Count of persistent edits only; what expected= compares.
-- `.seq` (int): Count of every journal event so far, selection changes included.
+- `.scene_seq` (int): The scene's edit count, a number to keep or pass on. A selection does not move it, nor does the time slider.
 
 ### Material
 
@@ -952,5 +949,5 @@ A viewport, resolved on every call: the user's active view, or the AGENT VIEWPOR
 
 ## Values
 
-- `BUILD` = 'b20261222180713'
+- `BUILD` = 'v2_2_0'
 - `MAX_VERSION` = 2027

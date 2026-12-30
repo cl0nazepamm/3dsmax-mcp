@@ -1,10 +1,8 @@
 #include "mcp_bridge/native_handlers.h"
 #include "mcp_bridge/handler_helpers.h"
 #include "mcp_bridge/core_bridge.h"
-#include <cmath>
+#include "mcp_bridge/scene_report.h"
 #include <map>
-#include <memory>
-#include <mutex>
 #include <set>
 
 using json = nlohmann::json;
@@ -421,238 +419,23 @@ std::string NativeHandlers::GetHierarchy(const std::string& params, MCPBridgeGUP
 }
 
 // ═════════════════════════════════════════════════════════════════
-// native:scene_delta — track changes between calls
+// native:scene_delta — what changed since an edit count
 // ═════════════════════════════════════════════════════════════════
 
-struct NodeState {
-    std::string className;
-    float px, py, pz;
-    std::string material;
-    int modifierCount;
-    bool hidden;
-};
+std::string NativeHandlers::SceneDelta(const std::string& params, MCPBridgeGUP* gup) {
+    return gup->GetExecutor().ExecuteSync([&params]() -> std::string {
+        const json p = params.empty() ? json::object() : json::parse(params);
+        const auto since = p.value("unchanged_since", 0ULL);
+        const auto limit = p.value("limit", static_cast<size_t>(100));
 
-using SceneDeltaSnapshot = std::map<std::string, NodeState>;
-
-// Each session's cursor (journal position and epoch of its last call) lives in
-// the shell (McpHost::SceneDeltaCursors), so a core reload keeps clients'
-// deltas. Here only the snapshot fallback for a scene without the journal;
-// after a reload it is gone and that session's next call is a baseline.
-// Pipe workers of different sessions run scene_delta concurrently. Snapshots
-// are immutable and shared, so a poll takes one under the lock without
-// copying it and diffs outside the lock.
-static std::mutex g_sceneDeltaMutex;
-static std::map<std::string, std::shared_ptr<const SceneDeltaSnapshot>> g_sceneDeltaSnapshots;
-
-static std::string NormalizeSceneDeltaSessionId(const std::string& session_id) {
-    return session_id.empty() ? "__default__" : session_id;
-}
-
-static float RoundSceneDeltaPosition(float value) {
-    return std::nearbyint(value * 10.0f) / 10.0f;
-}
-
-static std::map<std::string, NodeState> CaptureSceneState(Interface* ip) {
-    std::map<std::string, NodeState> state;
-    TimeValue t = ip->GetTime();
-    INode* root = ip->GetRootNode();
-    std::vector<INode*> nodes;
-    CollectNodes(root, nodes);
-
-    for (INode* n : nodes) {
-        std::string name = WideToUtf8(n->GetName());
-        NodeState ns;
-        ns.className = NodeClassName(n);
-
-        Matrix3 tm = n->GetNodeTM(t);
-        Point3 pos = tm.GetTrans();
-        ns.px = pos.x; ns.py = pos.y; ns.pz = pos.z;
-
-        Mtl* mtl = n->GetMtl();
-        ns.material = mtl ? WideToUtf8(mtl->GetName().data()) : "";
-
-        ns.modifierCount = 0;
-        Object* objRef = n->GetObjectRef();
-        if (objRef && objRef->SuperClassID() == GEN_DERIVOB_CLASS_ID) {
-            IDerivedObject* dobj = (IDerivedObject*)objRef;
-            ns.modifierCount = dobj->NumModifiers();
-        }
-
-        ns.hidden = n->IsHidden() != 0;
-        state[name] = ns;
-    }
-    return state;
-}
-
-void NativeHandlers::ResetSceneDeltaSessions() {
-    {
-        std::lock_guard<std::mutex> lock(g_sceneDeltaMutex);
-        g_sceneDeltaSnapshots.clear();
-    }
-    // A new journal epoch: every stored cursor now asks for a baseline.
-    McpHost::SceneJournal::Reset();
-}
-
-void NativeHandlers::ReleaseSceneDeltaSession(const std::string& session_id) {
-    std::lock_guard<std::mutex> lock(g_sceneDeltaMutex);
-    g_sceneDeltaSnapshots.erase(NormalizeSceneDeltaSessionId(session_id));
-}
-
-std::string NativeHandlers::SceneDelta(
-    const std::string& params,
-    MCPBridgeGUP* gup,
-    const std::string& session_id) {
-    return gup->GetExecutor().ExecuteSync([&params, &session_id]() -> std::string {
-        json p = params.empty() ? json::object() : json::parse(params, nullptr, false);
-        bool forceCapture = p.value("capture", false);
-        unsigned long long unchangedSince = p.value("unchanged_since", 0ULL);
-        const std::string sessionKey = NormalizeSceneDeltaSessionId(session_id);
-
-        // On a pipe thread the executor delivered the node events of the work before
-        // this read. A script inside 3ds Max calls here on the main thread, between its
-        // own edits: deliver theirs now.
-        if (HostExecutor::IsMainThread()) McpHost::SceneJournal::FlushPending();
-
-        Interface* ip = GetCOREInterface();
-        // Epoch before seq: a reset in between then reads as a new epoch.
-        const unsigned long long epoch = McpHost::SceneJournal::Epoch();
-        const unsigned long long currentSeq = McpHost::SceneJournal::CurrentSeq();
-
-        if (unchangedSince > 0ULL) {
-            json changes = McpHost::SceneJournal::ChangesSince(unchangedSince);
-            json result;
-            result["journal"] = true;
-            result["since"] = unchangedSince;
-            result["currentSeq"] = currentSeq;
-            result["unchanged"] = changes.empty();
-            if (!changes.empty()) {
-                result["changes"] = changes;
-                result["counts"] = {{"changed", changes.size()}};
-            }
+        const unsigned long long seq = McpHost::SceneChanges::Seq();
+        json result = {{"sceneSeq", seq}};
+        if (since == 0 || p.value("capture", false)) {
+            result["next"] = "Ask with unchanged_since=" + std::to_string(seq) + " later for what changed from here on.";
             return result.dump();
         }
-
-        const bool journal = McpHost::SceneJournal::IsRegistered();
-        // A fresh baseline: the cursor, and the snapshot only without the journal.
-        const auto baseline = [&](SceneDeltaSnapshot current) -> std::string {
-            json result;
-            result["baseline"] = true;
-            result["objectCount"] = (int)current.size();
-            result["journal"] = journal;
-            result["currentSeq"] = currentSeq;
-            auto stored = journal ? nullptr : std::make_shared<const SceneDeltaSnapshot>(std::move(current));
-            {
-                std::lock_guard<std::mutex> lock(g_sceneDeltaMutex);
-                if (stored) g_sceneDeltaSnapshots[sessionKey] = std::move(stored);
-                else g_sceneDeltaSnapshots.erase(sessionKey);
-            }
-            McpHost::SceneDeltaCursors::Set(sessionKey, {currentSeq, epoch});
-            return result.dump();
-        };
-
-        McpHost::SceneDeltaCursors::Cursor cursor;
-        const bool known = McpHost::SceneDeltaCursors::Get(sessionKey, cursor);
-        if (forceCapture || !known || cursor.epoch != epoch) {
-            return baseline(CaptureSceneState(ip));
-        }
-
-        if (journal) {
-            const unsigned long long since = cursor.journalSeq;
-            json changes = McpHost::SceneJournal::ChangesSince(since);
-            McpHost::SceneDeltaCursors::Set(sessionKey, {currentSeq, epoch});
-
-            json result;
-            result["journal"] = true;
-            result["since"] = since;
-            result["currentSeq"] = currentSeq;
-            result["unchanged"] = changes.empty();
-            result["changes"] = changes;
-            result["counts"] = {{"changed", changes.size()}};
-            return result.dump();
-        }
-
-        auto current = CaptureSceneState(ip);
-        std::shared_ptr<const SceneDeltaSnapshot> stored;
-        {
-            std::lock_guard<std::mutex> lock(g_sceneDeltaMutex);
-            const auto found = g_sceneDeltaSnapshots.find(sessionKey);
-            if (found != g_sceneDeltaSnapshots.end()) stored = found->second;
-        }
-        // The core was reloaded since this session's last call: start over.
-        if (!stored) return baseline(std::move(current));
-        const SceneDeltaSnapshot& previous = *stored;
-
-        // Diff
-        json added = json::array();
-        json removed = json::array();
-        json modified = json::array();
-
-        // Find added and modified
-        for (auto& [name, cur] : current) {
-            auto it = previous.find(name);
-            if (it == previous.end()) {
-                added.push_back({{"name", name}, {"class", cur.className}});
-            } else {
-                auto& prev = it->second;
-                json changes = json::object();
-
-                if (prev.className != cur.className)
-                    changes["class"] = {{"from", prev.className}, {"to", cur.className}};
-
-                // Round to 0.1 for position comparison
-                if (RoundSceneDeltaPosition(prev.px) != RoundSceneDeltaPosition(cur.px) ||
-                    RoundSceneDeltaPosition(prev.py) != RoundSceneDeltaPosition(cur.py) ||
-                    RoundSceneDeltaPosition(prev.pz) != RoundSceneDeltaPosition(cur.pz))
-                    changes["position"] = {
-                        {"from", json::array({prev.px, prev.py, prev.pz})},
-                        {"to", json::array({cur.px, cur.py, cur.pz})}
-                    };
-
-                if (prev.material != cur.material)
-                    changes["material"] = {
-                        {"from", prev.material.empty() ? json(nullptr) : json(prev.material)},
-                        {"to", cur.material.empty() ? json(nullptr) : json(cur.material)}
-                    };
-
-                if (prev.modifierCount != cur.modifierCount)
-                    changes["modifierCount"] = {{"from", prev.modifierCount}, {"to", cur.modifierCount}};
-
-                if (prev.hidden != cur.hidden)
-                    changes["hidden"] = {{"from", prev.hidden}, {"to", cur.hidden}};
-
-                if (!changes.empty()) {
-                    changes["name"] = name;
-                    modified.push_back(changes);
-                }
-            }
-        }
-
-        // Find removed
-        for (auto& [name, prev] : previous) {
-            if (current.find(name) == current.end()) {
-                removed.push_back({{"name", name}, {"class", prev.className}});
-            }
-        }
-
-        json result;
-        result["added"] = added;
-        result["removed"] = removed;
-        result["modified"] = modified;
-        result["counts"] = {
-            {"added", added.size()},
-            {"removed", removed.size()},
-            {"modified", modified.size()},
-            {"total", (int)current.size()}
-        };
-
-        // Update baseline: the new snapshot replaces the old one, moved, not copied.
-        auto next = std::make_shared<const SceneDeltaSnapshot>(std::move(current));
-        {
-            std::lock_guard<std::mutex> lock(g_sceneDeltaMutex);
-            g_sceneDeltaSnapshots[sessionKey] = std::move(next);
-        }
-        McpHost::SceneDeltaCursors::Set(sessionKey, {currentSeq, epoch});
-        result["currentSeq"] = currentSeq;
+        result["since"] = since;
+        result.update(p.value("nodes", false) ? SceneReport::Nodes(since) : SceneReport::Groups(since, limit));
         return result.dump();
     });
 }

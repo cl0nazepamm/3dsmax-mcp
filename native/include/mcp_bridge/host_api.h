@@ -15,8 +15,8 @@ class ReferenceTarget;
 class Texmap;
 class ViewExp;
 
-// 2: the scene_delta cursors are implemented and the core relies on them.
-constexpr int kMcpHostApiVersion = 2;
+// 3: scene changes in place of the scene journal and the scene_delta cursors.
+constexpr int kMcpHostApiVersion = 3;
 
 // Core work the host runs inside MainThreadExecutor (dialog guard included).
 // Writes its result or the failure's what(); returns 0 on success.
@@ -35,6 +35,24 @@ enum : unsigned {
     kMcpNodeCastShadows = 1u << 3,
     kMcpNodeReceiveShadows = 1u << 4,
 };
+
+// What happened to a node (sceneChangesSince), one bit each.
+enum : unsigned {
+    kMcpChangeAdded = 1u << 0,
+    kMcpChangeDeleted = 1u << 1,
+    kMcpChangeName = 1u << 2,
+    kMcpChangeTransform = 1u << 3,
+    kMcpChangeGeometry = 1u << 4,
+    kMcpChangeModifiers = 1u << 5,
+    kMcpChangeMaterial = 1u << 6,
+    kMcpChangeParent = 1u << 7,
+    kMcpChangeLayer = 1u << 8,
+    kMcpChangeGroup = 1u << 9,
+    kMcpChangeVisibility = 1u << 10,
+    kMcpChangeFrozen = 1u << 11,
+    kMcpChangeProperties = 1u << 12,
+};
+constexpr int kMcpChangeKinds = 13;
 
 // RenderHost::Cancel outcomes (render_cancel).
 enum : int {
@@ -73,20 +91,15 @@ struct McpHostApi {
     // DialogWatch::Control (the pipe's native:max_dialogs channel).
     int (*dialogControl)(void* ctx, const char* command, size_t commandLen, McpSink out, McpSink error);
 
-    // ── SceneJournal ─────────────────────────────────────────────
-    int (*journalReset)(void* ctx, McpSink error);
-    int (*journalEpoch)(void* ctx, unsigned long long* epoch, McpSink error);
-    int (*journalIsRegistered)(void* ctx);
-    int (*journalFlushPending)(void* ctx, int* flushed, McpSink error);
-    int (*journalCurrentSeq)(void* ctx, unsigned long long* seq, McpSink error);
-    int (*journalCurrentMutationSeq)(void* ctx, unsigned long long* seq, McpSink error);
+    // ── SceneChanges (scene_changes.h) ───────────────────────────
+    // Max's main thread, except the epoch.
+    int (*sceneChangesSeq)(void* ctx, unsigned long long* seq, McpSink error);
     // `details` is a JSON object.
-    int (*journalAppendSynthetic)(void* ctx, const char* type, size_t typeLen, const char* details,
-                                  size_t detailsLen, unsigned long long* mutationSeq, McpSink error);
-    // JSON arrays of journal entries.
-    int (*journalChangesSince)(void* ctx, unsigned long long since, size_t limit, McpSink out, McpSink error);
-    int (*journalMutationChangesSince)(void* ctx, unsigned long long since, size_t limit, McpSink out,
-                                       McpSink error);
+    int (*sceneChangesNote)(void* ctx, const char* type, size_t typeLen, const char* details, size_t detailsLen,
+                            McpSink error);
+    int (*sceneChangesSince)(void* ctx, unsigned long long since, McpSink out, McpSink error);
+    int (*sceneChangesReset)(void* ctx, McpSink error);
+    unsigned long long (*sceneChangesEpoch)(void* ctx);
 
     // ── GdiPlusRuntime ───────────────────────────────────────────
     int (*gdiplusEnsureStarted)(void* ctx, int* started, McpSink error);
@@ -130,15 +143,4 @@ struct McpHostApi {
     ReferenceTarget* (*pinTarget)(void* ctx, void* pin);
     // Nonzero when `maker` is one of the shell's Pins (here or inside an EnvironmentRestore).
     int (*isPin)(void* ctx, ReferenceMaker* maker);
-
-    // ── scene_delta cursors ──────────────────────────────────────
-    // Per session: the journal position and journal epoch of its last
-    // scene_delta. The shell keeps them, so a core reload does not reset
-    // clients' deltas; the pipe releases a session's cursor on disconnect.
-    // Thread-safe; *found is 0 for an unknown session.
-    int (*sceneDeltaGetCursor)(void* ctx, const char* session, size_t sessionLen, int* found,
-                               unsigned long long* journalSeq, unsigned long long* epoch, McpSink error);
-    int (*sceneDeltaSetCursor)(void* ctx, const char* session, size_t sessionLen,
-                               unsigned long long journalSeq, unsigned long long epoch, McpSink error);
-    void (*sceneDeltaReleaseCursor)(void* ctx, const char* session, size_t sessionLen);
 };

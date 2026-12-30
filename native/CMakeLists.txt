@@ -74,7 +74,7 @@ add_custom_target(gen_tool_smoke DEPENDS "${TOOL_SMOKE_INC}")
 # The folders of src/ are the partition: src/shell, src/shared and src/core.
 # SHELL: what Max loads and keeps, and everything Max holds a pointer to:
 # plugin registration, named pipe, main-thread executor, dialog monitor and its
-# Qt reader, scene journal, GDI+ lifetime, the agent viewport, render_start's
+# Qt reader, scene changes, GDI+ lifetime, the agent viewport, render_start's
 # armed job and notifications, and undo records. It answers ping, health,
 # native:max_dialogs and native:core itself and reaches the core only through
 # McpCoreApi, behind the drain gate (core_control.cpp, core_host.cpp).
@@ -87,7 +87,7 @@ set(MCP_SHELL_SOURCES
     src/shell/bridge_health.cpp
     src/shell/qt_dialogs.cpp
     src/shell/gdiplus_runtime.cpp
-    src/shell/scene_journal.cpp
+    src/shell/scene_changes.cpp
     src/shell/agent_viewport.cpp
     src/shell/render_host.cpp
     src/shell/undo_records.cpp
@@ -131,6 +131,7 @@ set(MCP_CORE_SOURCES
     src/core/handlers/tyflow_handlers.cpp
     src/core/handlers/plugin_introspect_handlers.cpp
     src/core/plugin_access.cpp
+    src/core/scene_report.cpp
     src/core/handlers/plugin_access_handlers.cpp
     src/core/handlers/param_handlers.cpp
     src/core/handlers/organize_handlers.cpp
@@ -493,7 +494,7 @@ endif()
 
 option(MCP_BUILD_AGENT_VIEWPORT_PROBE "Build optional live agent viewport SDK test harness" OFF)
 if(MCP_BUILD_AGENT_VIEWPORT_PROBE)
-    add_library(agent_viewport_probe SHARED tests/agent_viewport_probe.cpp src/shell/agent_viewport.cpp src/shared/spatial_snapshot.cpp src/shell/scene_journal.cpp src/core/handlers/viewport_handlers.cpp src/core/handlers/job_handlers.cpp src/shell/gdiplus_runtime.cpp src/shell/main_thread_executor.cpp src/shell/dialog_watch.cpp
+    add_library(agent_viewport_probe SHARED tests/agent_viewport_probe.cpp src/shell/agent_viewport.cpp src/shared/spatial_snapshot.cpp src/shell/scene_changes.cpp src/core/handlers/viewport_handlers.cpp src/core/handlers/job_handlers.cpp src/shell/gdiplus_runtime.cpp src/shell/main_thread_executor.cpp src/shell/dialog_watch.cpp
         src/core/core_bridge.cpp src/shell/core_host.cpp src/shell/render_host.cpp src/shell/undo_records.cpp)
     target_include_directories(agent_viewport_probe PRIVATE include third_party "${MAXSDK_PATH}/include")
     target_compile_definitions(agent_viewport_probe PRIVATE NOMINMAX _UNICODE UNICODE MAX_SDK_VERSION=${MAX_VERSION} MAX_SILENCE_DEPRECATED_MATRIX_BOOL_CTOR)

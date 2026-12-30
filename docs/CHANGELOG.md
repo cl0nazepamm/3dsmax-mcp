@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented here.
 
+## [Unreleased]
+
+### Changed
+
+- **What changed in the scene is told as the net result, and completely.** `query_scene(action="delta", unchanged_since=N)` groups the objects with the same changes: `what`, `count`, `names` up to `limit`. 5,000 hidden boxes are one group beside the one that was moved, and asking again gives the same answer. The journal kept its last 256 events and lost the rest. Without `unchanged_since` the reply is only `sceneSeq`, the number to ask with later.
+- **`sdk.changes(mark)` gives one `Change` per object**, with `what` (`["transform", "material"]`, `["added"]`) in place of `type`, `seq` and `scene_seq`. A `Mark` has `scene_seq` only. After the scene was replaced it raises instead of returning part of the changes.
+- **`scene_patch` and `resolve_node_refs` no longer return `activitySeq`, `journal` and `journalEventCount`.** `sceneSeq` stays, and a refused patch lists what changed in the same groups.
+
+### Fixed
+
+- **The bridge no longer slows down 3ds Max while you work** (#46). The scene journal evaluated the whole modifier stack of every object an edit touched, hidden ones included, also with no agent connected. The journal is gone: 3ds Max gathers the changes itself, the bridge asks for them only when an agent does, and nothing is evaluated.
+- **The first `query_scene(action="delta")` no longer evaluates every object in the scene.**
+
 ## [2.2.0] — 2026-12-22
 
 ### Added

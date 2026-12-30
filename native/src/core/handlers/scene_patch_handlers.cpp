@@ -3,6 +3,7 @@
 #include "mcp_bridge/core_bridge.h"
 #include "mcp_bridge/handler_helpers.h"
 #include "mcp_bridge/node_ref.h"
+#include "mcp_bridge/scene_report.h"
 
 #include <hold.h>
 
@@ -130,8 +131,8 @@ std::string FoldName(const std::string& value) {
         {"expectedSceneSeq", expected},
         {"currentSceneSeq", current},
         {"changes", expected < current
-            ? McpHost::SceneJournal::MutationChangesSince(expected, 32)
-            : json::array()},
+            ? SceneReport::Groups(expected, 32)
+            : json::object()},
         {"next", "Refresh scene state and retry with currentSceneSeq."},
     };
     throw std::runtime_error(payload.dump());
@@ -628,7 +629,6 @@ std::string NativeHandlers::ResolveNodeRefs(const std::string& params, MCPBridge
                 "BAD_PARAM", "refs exceeds the 256-item limit."));
         }
 
-        McpHost::SceneJournal::FlushPending();
         json resolved = json::array();
         for (size_t index = 0; index < payload["refs"].size(); ++index) {
             try {
@@ -649,9 +649,7 @@ std::string NativeHandlers::ResolveNodeRefs(const std::string& params, MCPBridge
 
         json result;
         result["refs"] = std::move(resolved);
-        result["sceneSeq"] = McpHost::SceneJournal::CurrentMutationSeq();
-        result["activitySeq"] = McpHost::SceneJournal::CurrentSeq();
-        result["journal"] = McpHost::SceneJournal::IsRegistered();
+        result["sceneSeq"] = McpHost::SceneChanges::Seq();
         return result.dump();
     });
 }
@@ -685,15 +683,7 @@ std::string NativeHandlers::ScenePatch(const std::string& params, MCPBridgeGUP* 
         }
 
         const ExpectedSequence expected = ParseExpectedSequence(payload);
-        if (expected.present && !McpHost::SceneJournal::IsRegistered()) {
-            throw std::runtime_error(StructuredErrorPayload(
-                "SCENE_JOURNAL_UNAVAILABLE",
-                "expected_scene_seq requires the native scene journal."));
-        }
-
-        McpHost::SceneJournal::FlushPending();
-        const unsigned long long beforeActivitySeq = McpHost::SceneJournal::CurrentSeq();
-        const unsigned long long beforeSeq = McpHost::SceneJournal::CurrentMutationSeq();
+        const unsigned long long beforeSeq = McpHost::SceneChanges::Seq();
         if (expected.present && expected.value != beforeSeq) {
             ThrowSceneConflict(
                 expected.value, beforeSeq, "Scene changed since expected_scene_seq.");
@@ -705,9 +695,7 @@ std::string NativeHandlers::ScenePatch(const std::string& params, MCPBridgeGUP* 
         std::vector<PlannedOperation> plan = BuildPlan(
             payload["operations"], ip, time, allNodes);
 
-        McpHost::SceneJournal::FlushPending();
-        const unsigned long long readyActivitySeq = McpHost::SceneJournal::CurrentSeq();
-        const unsigned long long readySeq = McpHost::SceneJournal::CurrentMutationSeq();
+        const unsigned long long readySeq = McpHost::SceneChanges::Seq();
         if (readySeq != beforeSeq) {
             ThrowSceneConflict(
                 beforeSeq, readySeq, "Scene changed while scene_patch was preflighting.");
@@ -721,12 +709,7 @@ std::string NativeHandlers::ScenePatch(const std::string& params, MCPBridgeGUP* 
             {"before", beforeSeq},
             {"after", beforeSeq},
         };
-        result["activitySeq"] = {
-            {"before", beforeActivitySeq},
-            {"after", readyActivitySeq},
-        };
         if (expected.present) result["sceneSeq"]["expected"] = expected.value;
-        result["journal"] = McpHost::SceneJournal::IsRegistered();
         result["counts"] = {
             {"operations", plan.size()},
             {"changed", changedCount},
@@ -766,7 +749,6 @@ std::string NativeHandlers::ScenePatch(const std::string& params, MCPBridgeGUP* 
             }
             if (changedCount == 0) {
                 transaction.Cancel();
-                McpHost::SceneJournal::FlushPending();
                 throw ScenePatchIgnored(StructuredErrorPayload(
                     "PATCH_APPLY_FAILED",
                     "No operation took effect: the targets' transform controllers ignored the edit "
@@ -799,7 +781,6 @@ std::string NativeHandlers::ScenePatch(const std::string& params, MCPBridgeGUP* 
                 transaction.Cancel();
             } catch (...) {
             }
-            McpHost::SceneJournal::FlushPending();
             json cause = json::parse(error.what(), nullptr, false);
             if (cause.is_discarded()) cause = error.what();
             throw std::runtime_error(StructuredErrorPayload(
@@ -815,26 +796,13 @@ std::string NativeHandlers::ScenePatch(const std::string& params, MCPBridgeGUP* 
                 transaction.Cancel();
             } catch (...) {
             }
-            McpHost::SceneJournal::FlushPending();
             throw std::runtime_error(StructuredErrorPayload(
                 "PATCH_APPLY_FAILED",
                 "scene_patch failed and its native hold was cancelled.",
                 {{"operationIndex", applyingIndex}, {"rollback", "cancelled"}}));
         }
 
-        McpHost::SceneJournal::FlushPending();
-        json handles = json::array();
-        std::unordered_set<unsigned long long> seenHandles;
-        for (const auto& item : plan) {
-            const unsigned long long handle = NodeHandle(item.target);
-            if (seenHandles.insert(handle).second) handles.push_back(handle);
-        }
-        const unsigned long long afterSeq = McpHost::SceneJournal::AppendSynthetic(
-            "scene_patch",
-            {{"operationCount", plan.size()}, {"changedCount", changedCount}, {"handles", handles}});
-        result["sceneSeq"]["after"] = afterSeq;
-        result["activitySeq"]["after"] = McpHost::SceneJournal::CurrentSeq();
-        result["journalEventCount"] = McpHost::SceneJournal::ChangesSince(beforeActivitySeq, 512).size();
+        result["sceneSeq"]["after"] = McpHost::SceneChanges::Seq();
         result["undoLabel"] = label;
         return result.dump();
     });

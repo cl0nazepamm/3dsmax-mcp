@@ -1,9 +1,9 @@
-// Scene identity and state: hierarchy paths and NodeRefs, the change journal
+// Scene identity and state: hierarchy paths and NodeRefs, what changed
 // (marks and the edits after them), preflighted batch edits (scene_patch),
 // scene QA, queries over every node, instances, dependents, reference trees
 // and undo.
 //
-// Batch edits, QA, the journal, undo and the class reports reuse the bridge's
+// Batch edits, QA, the changes, undo and the class reports reuse the bridge's
 // handlers in-process. Per-node reads walk the SDK, so their class names are
 // the ones Node.class_name reports.
 #include "mx_common.h"
@@ -11,8 +11,8 @@
 // What the scene members take and give, named for their signatures. Each text
 // is read off the code that uses or makes the value.
 
-// A point in the change journal (SeqOf): a Mark from mark(), or the seq or
-// scene_seq it holds as a number.
+// A point in the scene's edits (SeqOf): a Mark from mark(), or the scene_seq it
+// holds as a number.
 MX_ARG_TYPE(MarkArg, "_mx.Mark | int")
 // A node by reference (ResolveRef): a Node, a name, a '/Parent/Child' path, a
 // handle, or a dict of 'handle', 'name' and 'path' whose parts name one node.
@@ -22,10 +22,9 @@ MX_ARG_TYPE(NodeRefArg, "_mx.Node | str | int | dict[str, str | int]")
 MX_ARG_TYPE(PatchOpsArg, "collections.abc.Sequence[dict]")
 // The checks or repairs of scene_qa (Tokens): one name, or a list or tuple of names.
 MX_ARG_TYPE(QaNamesArg, "str | collections.abc.Sequence[str]")
-// What a journal event recorded besides its node (ToChange): the counts and
-// handles of a scene_patch, the counts of a plugin_patch, the renderer's name
-// of an assign_renderer; None for the node events 3ds Max reports.
-MX_RESULT_TYPE(ChangeDetails, "dict[str, int | str | list[int]] | None")
+// What is known of an edit no node reports (Changes): the counts of a
+// plugin_patch, the renderer's name of an assign_renderer; None for a node's.
+MX_RESULT_TYPE(ChangeDetails, "dict[str, int | str] | None")
 // A field of a class_relationships() entry: its 'class' or 'superclass' name,
 // or 'accepts', the parameter names by the kind of reference they take.
 MX_RESULT_TYPE(ClassRelationField, "str | dict[str, list[str]]")
@@ -35,7 +34,6 @@ MX_RESULT_TYPE(ClassRelationField, "str | dict[str, list[str]]")
 #include <iInstanceMgr.h>
 #include <ilayermanager.h>
 
-#include <climits>
 #include <map>
 #include <set>
 #include <unordered_set>
@@ -48,14 +46,11 @@ using json = nlohmann::json;
 namespace {
 
 struct SceneMark {
-    unsigned long long seq = 0;        // every journal event, selection included
-    unsigned long long scene_seq = 0;  // persistent edits only: what expected= compares
+    unsigned long long scene_seq = 0;
 };
 
 struct SceneChange {
-    unsigned long long seq = 0;
-    unsigned long long scene_seq = 0;
-    std::string type;
+    std::vector<std::string> what;
     std::string name;
     std::optional<Node> node;
     nb::object details;
@@ -114,7 +109,6 @@ struct PropertyFilter {
     bool seen = false;        // some node had the property
 };
 
-constexpr size_t kJournalPage = 256;  // events per scene_delta query
 
 const std::vector<std::string> kPatchOps = {"rename", "transform", "set_flags", "set_parent"};
 
@@ -307,72 +301,45 @@ static auto InContext(const std::string& where, F&& f) -> decltype(f()) {
     }
 }
 
-// ── The change journal ───────────────────────────────────────────
-// The bridge journals node events (scene_journal.cpp) and is read through its
-// handlers: scene_qa's scan with no checks flushes pending events and reports
-// scene_seq; scene_delta's journal query reports seq and the events after one.
+// ── What changed ─────────────────────────────────────────────────
+// 3ds Max gathers the changes and the bridge counts them (scene_changes.h);
+// scene_delta reads both.
 
 static SceneMark CurrentMark() {
-    const json scan = NativeJson("native:scene_qa_scan", {{"checks", json::array()}, {"scope", "selection"}});
-    // No event is newer than the largest seq, so the reply only reports the current one.
-    const json delta = NativeJson("native:scene_delta", {{"unchanged_since", ULLONG_MAX}});
-    return SceneMark{delta.value("currentSeq", 0ULL), scan.value("scene_seq", 0ULL)};
+    return SceneMark{NativeJson("native:scene_delta", json::object()).at("sceneSeq").get<unsigned long long>()};
 }
 
-// A Mark's seq or scene_seq, or that number itself.
-static unsigned long long SeqOf(nb::handle value, bool scene, const std::string& what) {
-    if (nb::isinstance<SceneMark>(value)) {
-        const SceneMark mark = nb::cast<SceneMark>(value);
-        return scene ? mark.scene_seq : mark.seq;
-    }
-    if (IsInteger(value) && nb::cast<long long>(value) >= 0)
-        return (unsigned long long)nb::cast<long long>(value);
-    throw BadParam(what + " is a Mark from mark() or its " + (scene ? "scene_seq" : "seq") + ", not " + ReprOf(value));
+// A Mark's scene_seq, or that number itself.
+static unsigned long long SeqOf(nb::handle value, const std::string& what) {
+    if (nb::isinstance<SceneMark>(value)) return nb::cast<SceneMark>(value).scene_seq;
+    if (IsInteger(value) && nb::cast<long long>(value) > 0) return (unsigned long long)nb::cast<long long>(value);
+    throw BadParam(what + " is a Mark from mark() or its scene_seq, not " + ReprOf(value));
 }
 
 static void CheckExpected(unsigned long long expected) {
     const unsigned long long now = CurrentMark().scene_seq;
     if (now != expected)
         throw MaxError("the scene changed since scene_seq " + std::to_string(expected) + " (now " + std::to_string(now) +
-                       "); re-read what the edit depends on, then pass expected=mark()");
-}
-
-static SceneChange ToChange(const json& event) {
-    SceneChange change;
-    change.seq = event.value("seq", 0ULL);
-    change.scene_seq = event.value("mutationSeq", 0ULL);
-    change.type = event.value("type", "");
-    change.name = event.value("name", "");
-    if (event.contains("handle")) change.node = Node{(AnimHandle)event["handle"].get<unsigned long long>()};
-    change.details = event.contains("details") ? ToReport(event["details"]) : nb::none();
-    return change;
+                       "); changes(" + std::to_string(expected) + ") says what. Re-read what the edit depends on, "
+                       "then pass expected=mark()");
 }
 
 static std::vector<SceneChange> Changes(MarkArg since) {
-    const unsigned long long from = SeqOf(since.value, false, "since");
-    const SceneMark now = CurrentMark();
-    if (from > now.seq)
-        throw BadParam("seq " + std::to_string(from) + " is ahead of the journal (now " + std::to_string(now.seq) +
-                       "); pass a Mark from mark()");
-    if (from == 0 && now.seq > 0)
-        throw MaxError("the journal lists changes after seq 1 at the earliest; take a new mark()");
+    const unsigned long long from = SeqOf(since.value, "since");
+    const json report = NativeJson("native:scene_delta", {{"unchanged_since", from}, {"nodes", true}});
+    if (report.value("incomplete", false))
+        throw MaxError("the scene was replaced since scene_seq " + std::to_string(from) +
+                       " (new, open, reset, fetch), more changed than is kept, or that count is from another session; "
+                       "read the scene again and take a new mark()");
     std::vector<SceneChange> out;
-    unsigned long long cursor = from;
-    unsigned long long listed = 0;
-    while (cursor < now.seq) {
-        const json reply = NativeJson("native:scene_delta", {{"unchanged_since", cursor}});
-        const json events = reply.value("changes", json::array());
-        for (const json& event : events) {
-            ++listed;
-            cursor = event.value("seq", cursor);
-            if (event.contains("mutationSeq")) out.push_back(ToChange(event));
-        }
-        if (events.size() < kJournalPage) break;
+    for (const json& node : report.at("nodes"))
+        out.push_back({node.at("what").get<std::vector<std::string>>(), node.at("name").get<std::string>(),
+                       Node{(AnimHandle)node.at("handle").get<unsigned long long>()}, nb::none()});
+    for (json edit : report.value("other", json::array())) {
+        const std::string what = edit.at("what").get<std::string>();
+        edit.erase("what");
+        out.push_back({{what}, "", std::nullopt, ToReport(edit)});
     }
-    // Each event has its own seq: fewer events than seqs means some were dropped.
-    if (listed != now.seq - from)
-        throw MaxError("the journal no longer holds every change since seq " + std::to_string(from) +
-                       " (a reset or file open clears it, and it keeps the last 4096 events); take a new mark()");
     return out;
 }
 
@@ -410,7 +377,7 @@ static nb::dict Patch(PatchOpsArg given, MarkArg expected, bool dryRun, const st
     if (operations.empty()) throw BadParam("patch needs at least one operation");
     json args = {{"operations", operations}, {"dry_run", dryRun}, {"label", label}};
     if (!expected.is_none()) {
-        const unsigned long long seq = SeqOf(expected.value, true, "expected");
+        const unsigned long long seq = SeqOf(expected.value, "expected");
         CheckExpected(seq);
         args["expected_scene_seq"] = seq;
     }
@@ -466,7 +433,7 @@ static nb::dict SceneQA(QaNamesArg checks, NodesOrNone nodes, QaNamesArg fix, bo
     const bool apply = fixing && !dryRun;
     if (!expected.is_none()) {
         if (!apply) throw BadParam("expected guards a fix that applies; a scan or a dry run changes nothing");
-        const unsigned long long seq = SeqOf(expected.value, true, "expected");
+        const unsigned long long seq = SeqOf(expected.value, "expected");
         CheckExpected(seq);
         args["expected_scene_seq"] = seq;
     }
@@ -843,29 +810,29 @@ static nb::dict ScenePatterns() {
 
 void BindScene(nb::module_& m) {
     nb::class_<SceneMark>(m, "Mark",
-        "A point in the scene's change journal: seq counts every event, scene_seq only persistent edits.")
-        .def_ro("seq", &SceneMark::seq, "Count of every journal event so far, selection changes included.")
-        .def_ro("scene_seq", &SceneMark::scene_seq, "Count of persistent edits only; what expected= compares.")
+        "A point in the scene's edits, from mark(): give it to changes() or as expected=.")
+        .def_ro("scene_seq", &SceneMark::scene_seq,
+            "The scene's edit count, a number to keep or pass on. A selection does not move it, nor does the time slider.")
         .def("__repr__", [](const SceneMark& mark) {
-            return "<Mark seq=" + std::to_string(mark.seq) + " scene_seq=" + std::to_string(mark.scene_seq) + ">";
+            return "<Mark scene_seq=" + std::to_string(mark.scene_seq) + ">";
         });
 
     nb::class_<SceneChange>(m, "Change",
-        "A journal entry (a snapshot): seq, scene_seq, type ('added', 'name_changed', 'deleted', ...), node, "
-        "name (when it happened), details.")
-        .def_ro("seq", &SceneChange::seq, "The event's number in the journal; pass a Mark or this to changes(since).")
-        .def_ro("scene_seq", &SceneChange::scene_seq, "The scene's edit count once this event had happened.")
-        .def_ro("type", &SceneChange::type, "What happened: 'added', 'deleted', 'name_changed', 'selection_changed', ...")
-        .def_ro("name", &SceneChange::name, "The node's name when it happened; '' for an event without a node.")
+        "What happened to one node since a mark(): node, name, what (['transform', 'material'], ['added'], ...).")
+        .def_ro("what", &SceneChange::what,
+            "Its changes: 'added' or 'deleted' alone, or any of 'name', 'transform', 'geometry', 'modifiers', 'material', "
+            "'parent', 'layer', 'group', 'visibility', 'frozen', 'properties'.")
+        .def_ro("name", &SceneChange::name,
+            "The node's name now, a deleted node's last one; '' when 3ds Max has dropped it, or without a node.")
         .def_prop_ro("node", [](const SceneChange& change) { return change.node; },
-            "The node the event is about, or None; a deleted node's raises NotFound when used.")
+            "The node, or None for an edit no node reports; a deleted node's raises NotFound when used.")
         .def_prop_ro("details", [](const SceneChange& change) { return ChangeDetails{change.details}; },
-            "What else the event recorded, as a dict, or None: a 'scene_patch' event holds operation_count, "
-            "changed_count and handles, a 'plugin_patch' event created and properties (counts), an "
-            "'assign_renderer' event renderer.")
+            "None for a node's change. An edit no node reports has a dict: 'plugin_patch' created and properties "
+            "(counts), 'assign_renderer' renderer.")
         .def("__repr__", [](const SceneChange& change) {
-            const std::string name = change.name.empty() ? "" : " '" + change.name + "'";
-            return "<Change " + std::to_string(change.seq) + " " + change.type + name + ">";
+            std::string what;
+            for (const std::string& kind : change.what) what += (what.empty() ? "" : ", ") + kind;
+            return "<Change " + (change.name.empty() ? "" : "'" + change.name + "' ") + what + ">";
         });
 
     AddProperty<Node>("path", [](const Node& n) { return NodeRefs::BuildPath(Resolve(n)); },
@@ -884,10 +851,12 @@ void BindScene(nb::module_& m) {
           "Node by '/Parent/Child' path, name, handle or Node, or by a {'handle', 'name', 'path'} dict whose "
           "parts must agree.");
     m.def("mark", &CurrentMark,
-          "Mark the change journal: m = mark(); later, changes(m) lists the edits since and patch(ops, expected=m) "
-          "refuses to run if there were any.");
+          "Mark this point in the scene's edits: m = mark(); later, also in another script, changes(m) says what was "
+          "edited since, by anyone, and patch(ops, expected=m) refuses to run if anything was.");
     m.def("changes", &Changes, "since"_a,
-          "Persistent scene edits after a Mark (or its seq), oldest first; selection changes are left out.");
+          "What was edited since a Mark (or its scene_seq), one Change per node, the oldest node first: the net result, "
+          "so a node that came and went is not listed. Objects that only moved along with their parent are not listed "
+          "either. Asking again gives the same answer.");
     m.def("patch", &Patch, "ops"_a, "expected"_a.none() = nb::none(), "dry_run"_a = false, "label"_a = "MCP Scene Patch",
           "Validate, then apply node edits as one undo step, all or nothing: patch([{'op': 'rename', 'target': n, "
           "'name': 'Wall'}, {'op': 'transform', 'target': 'Box001', 'move': (0, 0, 10)}]). Ops: rename (name); "
@@ -896,9 +865,9 @@ void BindScene(nb::module_& m) {
           "keep_transform). expected=mark() taken earlier (or its scene_seq) refuses a scene changed since; dry_run=True "
           "validates only. A target or parent is a node as resolve() takes it. The report's status is preflight (a dry "
           "run), applied, noop, or partial when a transform controller ignored part of an edit (listed in ignored); "
-          "operations holds one entry per operation, touched the nodes, scene_seq and activity_seq the journal's "
-          "before and after. Keys: {'dry_run', 'status', 'scene_seq', 'activity_seq', 'journal', 'counts', "
-          "'operations', 'transaction', 'touched', 'warnings'?, 'ignored'?, 'journal_event_count'?, 'undo_label'?}.");
+          "operations holds one entry per operation, touched the nodes, scene_seq the edit count "
+          "before and after. Keys: {'dry_run', 'status', 'scene_seq', 'counts', 'operations', 'transaction', "
+          "'touched', 'warnings'?, 'ignored'?, 'undo_label'?}.");
     m.def("rename", &Rename, "renames"_a,
           "Rename nodes as one undo step, all or nothing: rename({'Box001': 'Wall_A', node: 'Wall_B'}); "
           "refuses names that would be shared.");

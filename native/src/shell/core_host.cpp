@@ -5,18 +5,15 @@
 #include "mcp_bridge/host_api.h"
 #include "mcp_bridge/main_thread_executor.h"
 #include "mcp_bridge/dialog_watch.h"
-#include "mcp_bridge/scene_journal.h"
+#include "mcp_bridge/scene_changes.h"
 #include "mcp_bridge/gdiplus_runtime.h"
 #include "mcp_bridge/agent_viewport.h"
 #include "mcp_bridge/render_host.h"
 #include "mcp_bridge/undo_records.h"
 
 #include <cstring>
-#include <map>
-#include <mutex>
 #include <stdexcept>
 #include <type_traits>
-#include <utility>
 
 namespace {
 
@@ -94,43 +91,25 @@ int DialogControl(void*, const char* command, size_t commandLen, McpSink out, Mc
     return Guarded(error, [&] { McpWrite(out, DialogWatch::Control(std::string(command, commandLen))); });
 }
 
-// SceneJournal
-int JournalReset(void*, McpSink error) {
-    return Guarded(error, [] { SceneJournal::Reset(); });
+// SceneChanges
+int SceneChangesSeq(void*, unsigned long long* seq, McpSink error) {
+    return Guarded(error, [&] { *seq = SceneChanges::Seq(); });
 }
 
-int JournalEpoch(void*, unsigned long long* epoch, McpSink error) {
-    return Guarded(error, [&] { *epoch = SceneJournal::Epoch(); });
+int SceneChangesNote(void*, const char* type, size_t typeLen, const char* details, size_t detailsLen,
+                     McpSink error) {
+    return Guarded(error, [&] { SceneChanges::Note(std::string(type, typeLen), ParseArgument(details, detailsLen)); });
 }
 
-int JournalIsRegistered(void*) { return SceneJournal::IsRegistered() ? 1 : 0; }
-
-int JournalFlushPending(void*, int* flushed, McpSink error) {
-    return Guarded(error, [&] { *flushed = SceneJournal::FlushPending() ? 1 : 0; });
+int SceneChangesSince(void*, unsigned long long since, McpSink out, McpSink error) {
+    return Guarded(error, [&] { McpWrite(out, SceneChanges::Since(since).dump()); });
 }
 
-int JournalCurrentSeq(void*, unsigned long long* seq, McpSink error) {
-    return Guarded(error, [&] { *seq = SceneJournal::CurrentSeq(); });
+int SceneChangesReset(void*, McpSink error) {
+    return Guarded(error, [] { SceneChanges::Reset(); });
 }
 
-int JournalCurrentMutationSeq(void*, unsigned long long* seq, McpSink error) {
-    return Guarded(error, [&] { *seq = SceneJournal::CurrentMutationSeq(); });
-}
-
-int JournalAppendSynthetic(void*, const char* type, size_t typeLen, const char* details, size_t detailsLen,
-                           unsigned long long* mutationSeq, McpSink error) {
-    return Guarded(error, [&] {
-        *mutationSeq = SceneJournal::AppendSynthetic(std::string(type, typeLen), ParseArgument(details, detailsLen));
-    });
-}
-
-int JournalChangesSince(void*, unsigned long long since, size_t limit, McpSink out, McpSink error) {
-    return Guarded(error, [&] { McpWrite(out, SceneJournal::ChangesSince(since, limit).dump()); });
-}
-
-int JournalMutationChangesSince(void*, unsigned long long since, size_t limit, McpSink out, McpSink error) {
-    return Guarded(error, [&] { McpWrite(out, SceneJournal::MutationChangesSince(since, limit).dump()); });
-}
+unsigned long long SceneChangesEpoch(void*) { return SceneChanges::Epoch(); }
 
 // GdiPlusRuntime
 int GdiplusEnsureStarted(void*, int* started, McpSink error) {
@@ -243,39 +222,6 @@ ReferenceTarget* PinTarget(void*, void* pin) { return UndoRecords::PinTarget(sta
 
 int IsPin(void*, ReferenceMaker* maker) { return UndoRecords::IsPin(maker) ? 1 : 0; }
 
-// scene_delta cursors: session -> {journalSeq, epoch}. Shell state, so a core
-// reload keeps them; pipe workers of different sessions call concurrently.
-std::mutex g_cursorMutex;
-std::map<std::string, std::pair<unsigned long long, unsigned long long>> g_cursors;
-
-int SceneDeltaGetCursor(void*, const char* session, size_t sessionLen, int* found, unsigned long long* journalSeq,
-                        unsigned long long* epoch, McpSink error) {
-    return Guarded(error, [&] {
-        std::lock_guard<std::mutex> lock(g_cursorMutex);
-        const auto cursor = g_cursors.find(std::string(session, sessionLen));
-        *found = cursor != g_cursors.end() ? 1 : 0;
-        if (*found) {
-            *journalSeq = cursor->second.first;
-            *epoch = cursor->second.second;
-        }
-    });
-}
-
-int SceneDeltaSetCursor(void*, const char* session, size_t sessionLen, unsigned long long journalSeq,
-                        unsigned long long epoch, McpSink error) {
-    return Guarded(error, [&] {
-        std::lock_guard<std::mutex> lock(g_cursorMutex);
-        g_cursors[std::string(session, sessionLen)] = {journalSeq, epoch};
-    });
-}
-
-void SceneDeltaReleaseCursor(void*, const char* session, size_t sessionLen) {
-    try {
-        std::lock_guard<std::mutex> lock(g_cursorMutex);
-        g_cursors.erase(std::string(session, sessionLen));
-    } catch (...) {}
-}
-
 }  // namespace
 
 namespace CoreHost {
@@ -293,15 +239,11 @@ const McpHostApi* HostApi(MainThreadExecutor* executor) {
         table.throwIfDialogDismissed = &ThrowIfDialogDismissed;
         table.openDialogs = &OpenDialogs;
         table.dialogControl = &DialogControl;
-        table.journalReset = &JournalReset;
-        table.journalEpoch = &JournalEpoch;
-        table.journalIsRegistered = &JournalIsRegistered;
-        table.journalFlushPending = &JournalFlushPending;
-        table.journalCurrentSeq = &JournalCurrentSeq;
-        table.journalCurrentMutationSeq = &JournalCurrentMutationSeq;
-        table.journalAppendSynthetic = &JournalAppendSynthetic;
-        table.journalChangesSince = &JournalChangesSince;
-        table.journalMutationChangesSince = &JournalMutationChangesSince;
+        table.sceneChangesSeq = &SceneChangesSeq;
+        table.sceneChangesNote = &SceneChangesNote;
+        table.sceneChangesSince = &SceneChangesSince;
+        table.sceneChangesReset = &SceneChangesReset;
+        table.sceneChangesEpoch = &SceneChangesEpoch;
         table.gdiplusEnsureStarted = &GdiplusEnsureStarted;
         table.agentViewportIsOwned = &AgentViewportIsOwned;
         table.agentViewportIsRequested = &AgentViewportIsRequested;
@@ -322,18 +264,11 @@ const McpHostApi* HostApi(MainThreadExecutor* executor) {
         table.destroyPin = &DestroyPin;
         table.pinTarget = &PinTarget;
         table.isPin = &IsPin;
-        table.sceneDeltaGetCursor = &SceneDeltaGetCursor;
-        table.sceneDeltaSetCursor = &SceneDeltaSetCursor;
-        table.sceneDeltaReleaseCursor = &SceneDeltaReleaseCursor;
         return table;
     }();
     // Cores read ctx on any thread; bind it once (CoreHost::Start).
     if (api.ctx != executor) api.ctx = executor;
     return &api;
-}
-
-void ReleaseSceneDeltaCursor(const std::string& session) {
-    SceneDeltaReleaseCursor(nullptr, session.data(), session.size());
 }
 
 }  // namespace CoreHost

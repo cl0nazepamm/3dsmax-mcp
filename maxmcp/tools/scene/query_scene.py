@@ -37,7 +37,9 @@ def query_scene(
     class — find class instances (class_name, scope=nodes|refs|auto, superclass, limit)
     property — find objects by property (property_name, property_value, class_filter)
     selection — current selection (detail=compact|full, max_items)
-    delta — changes since last baseline (capture=true to reset; unchanged_since=N for cheap journal no-op)
+    delta — what anyone changed in the scene. Without unchanged_since it only returns the scene's edit count,
+      sceneSeq; later, unchanged_since=<that number> returns the net changes since, nodes with the same changes in
+      one group (what, count, names up to limit). Objects that only moved along with their parent are not listed.
     """
     return dispatch_query_scene(
         client,

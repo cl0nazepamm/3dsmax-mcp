@@ -44,7 +44,6 @@ static bool IsDirectHandler(const std::string& cmd_type) {
         "native:selection_snapshot",
         "native:find_class_instances",
         "native:get_hierarchy",
-        "native:scene_delta",
         "native:scene_qa_scan",
         // Object reads
         "native:get_object_properties",
@@ -473,7 +472,7 @@ std::string CommandDispatcher::Dispatch(
         } else if (cmd_type == "native:get_hierarchy") {
             result = NativeHandlers::GetHierarchy(command, gup);
         } else if (cmd_type == "native:scene_delta") {
-            result = NativeHandlers::SceneDelta(command, gup, client_session_id);
+            result = NativeHandlers::SceneDelta(command, gup);
         } else if (cmd_type == "native:resolve_node_refs") {
             result = NativeHandlers::ResolveNodeRefs(command, gup);
         } else if (cmd_type == "native:scene_patch") {

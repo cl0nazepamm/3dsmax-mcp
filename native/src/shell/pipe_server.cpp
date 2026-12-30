@@ -163,7 +163,6 @@ void PipeServer::HandleClient(HANDLE pipe) {
     }
 
     if (io.hEvent) CloseHandle(io.hEvent);
-    CoreHost::ReleaseSession(client_id);
     BridgeHealth::ClientDisconnected(client_id);
 }
 

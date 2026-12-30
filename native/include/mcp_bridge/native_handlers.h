@@ -18,15 +18,7 @@ namespace NativeHandlers {
     std::string FindClassInstances(const std::string& params, MCPBridgeGUP* gup);
     std::string GetHierarchy(const std::string& params, MCPBridgeGUP* gup);
     std::string ResolveNodeRefs(const std::string& params, MCPBridgeGUP* gup);
-    std::string SceneDelta(
-        const std::string& params,
-        MCPBridgeGUP* gup,
-        const std::string& session_id = ""
-    );
-    // Invalidates every session's scene_delta baseline (new journal epoch).
-    void ResetSceneDeltaSessions();
-    // Drops a closed session's snapshot fallback; the shell releases its cursor.
-    void ReleaseSceneDeltaSession(const std::string& session_id);
+    std::string SceneDelta(const std::string& params, MCPBridgeGUP* gup);
 
     // Preflighted multi-node mutations in one strict native undo hold.
     std::string ScenePatch(const std::string& params, MCPBridgeGUP* gup);

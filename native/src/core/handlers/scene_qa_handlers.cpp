@@ -573,8 +573,7 @@ std::string SceneQAImpl(const std::string& params, bool allowMutation) {
         checks.insert(fixes.begin(), fixes.end());
     }
 
-    McpHost::SceneJournal::FlushPending();
-    const unsigned long long seqBefore = McpHost::SceneJournal::CurrentMutationSeq();
+    const unsigned long long seqBefore = McpHost::SceneChanges::Seq();
     auto expectedIt = payload.find("expected_scene_seq");
     if (requestedFix && !dryRun && expectedIt != payload.end() && !expectedIt->is_null()) {
         const unsigned long long expected = expectedIt->get<unsigned long long>();
@@ -614,8 +613,7 @@ std::string SceneQAImpl(const std::string& params, bool allowMutation) {
     }
 
     json applied = ApplyRepairs(nodes, fixes);
-    McpHost::SceneJournal::FlushPending();
-    const unsigned long long seqAfter = McpHost::SceneJournal::CurrentMutationSeq();
+    const unsigned long long seqAfter = McpHost::SceneChanges::Seq();
     json after = ScanSceneGraph(
         nodes, checks, maxIssues, transformEpsilon, farOriginThreshold, seqAfter);
     after["scope"] = payload.value("scope", "scene");

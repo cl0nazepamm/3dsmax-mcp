@@ -74,9 +74,6 @@ struct Record {
 std::mutex g_recordMutex;
 Record g_record;
 
-// Sessions that closed while a reload held the gate (core_reload.h).
-McpDeferredReleases g_deferredReleases;
-
 long long UnixTimeMs() {
     FILETIME now{};
     GetSystemTimeAsFileTime(&now);
@@ -427,12 +424,8 @@ json Reload(const McpCoreCommand& command) {
     const auto loading = std::chrono::duration_cast<milliseconds>(std::chrono::steady_clock::now() - started);
     const milliseconds drainBudget = wait > loading ? wait - loading : milliseconds(0);
     g_reloadWaitMs = command.waitMs;
-    const McpCoreApi* before = g_gate.Bound();
     const McpSwapResult swap = McpSwapCore(g_gate, next.api, g_host, drainBudget, kMainThreadMargin, steps);
     g_reloadWaitMs = 0;
-    // Sessions that closed meanwhile: released in the old core if it is still
-    // bound, dropped if the swap replaced it.
-    g_deferredReleases.Settle(g_gate, swap.status == McpSwapResult::Status::Swapped ? nullptr : before);
 
     switch (swap.status) {
     case McpSwapResult::Status::Swapped:
@@ -592,7 +585,6 @@ void Shutdown() {
         std::lock_guard<std::mutex> lock(g_recordMutex);
         RecordUnbound();
     }
-    g_deferredReleases.Clear();
     g_executor = nullptr;
 }
 
@@ -625,11 +617,6 @@ std::string Dispatch(const std::string& request, const std::string& clientSessio
     admission.Api()->dispatch(request.data(), request.size(), clientSessionId.c_str(), McpStringSink(response));
     if (response.empty()) return McpInternalErrorResponse("the native core returned no response");
     return response;
-}
-
-void ReleaseSession(const std::string& clientSessionId) {
-    ReleaseSceneDeltaCursor(clientSessionId);
-    g_deferredReleases.Release(g_gate, clientSessionId);
 }
 
 }  // namespace CoreHost

@@ -15,8 +15,6 @@ namespace CoreHost {
 // table instead of calling this again. `executor` may be null for harnesses
 // that never marshal to Max's main thread.
 const McpHostApi* HostApi(MainThreadExecutor* executor);
-// Forgets a closed pipe session's scene_delta cursor (shell state).
-void ReleaseSceneDeltaCursor(const std::string& session);
 
 // core_control.cpp: the core's lifecycle and every pipe request.
 //
@@ -33,7 +31,5 @@ void Shutdown();
 // and native:core are answered here; everything else enters the core through
 // the drain gate.
 std::string Dispatch(const std::string& request, const std::string& clientSessionId);
-// Pipe worker, after its client disconnected.
-void ReleaseSession(const std::string& clientSessionId);
 
 }  // namespace CoreHost

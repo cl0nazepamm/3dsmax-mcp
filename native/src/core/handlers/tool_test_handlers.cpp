@@ -298,7 +298,7 @@ static bool LoadRestorePoint(const SceneRestorePoint& point) {
 
     if (loaded) SetSaveRequiredFlag(point.needSave, point.needAutoBackup);
 
-    NativeHandlers::ResetSceneDeltaSessions();
+    McpHost::SceneChanges::Reset();
 
     DeleteFileW(point.path.c_str());
 

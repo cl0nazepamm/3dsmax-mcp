@@ -17,7 +17,7 @@ def _require_native() -> None:
 
 @mcp.tool()
 def resolve_node_refs(refs: list[dict[str, Any]]) -> str:
-    """Resolve NodeRefs to canonical identities plus mutation sceneSeq.
+    """Resolve NodeRefs to canonical identities plus the scene's edit count, sceneSeq.
 
     Each ref accepts ``handle``, ``name``, or ``path``. Paths are absolute
     JSON-Pointer hierarchy paths, for example ``/Rig/Camera``; ``~1`` escapes
@@ -26,9 +26,9 @@ def resolve_node_refs(refs: list[dict[str, Any]]) -> str:
     Name-only refs must be globally unique and path-only refs must be unique at
     every hierarchy segment.
 
-    ``sceneSeq`` advances only for persistent scene mutations. Selection and
-    sub-object selection remain visible in ``activitySeq`` but do not stale a
-    guarded patch.
+    ``sceneSeq`` moves with every edit to the scene, by anyone, but not with a
+    selection. Give it to scene_patch as ``expected_scene_seq``, or to
+    query_scene(action="delta") as ``unchanged_since``.
     """
     if not refs:
         raise ValueError("refs must be a non-empty list of NodeRef objects")

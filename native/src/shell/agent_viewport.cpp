@@ -1,7 +1,7 @@
 #include "mcp_bridge/agent_viewport.h"
 #include "mcp_bridge/handler_helpers.h"
 #include "mcp_bridge/spatial_snapshot.h"
-#include "mcp_bridge/scene_journal.h"
+#include "mcp_bridge/scene_changes.h"
 #include "mcp_bridge/dialog_watch.h"
 #include "mcp_bridge/main_thread_executor.h"
 #include <IViewPanel.h>
@@ -868,13 +868,12 @@ void Frame(ViewExp& view, const Box3& box, float padding) {
 }
 
 std::string Token(ViewExp& view, const RenderState* renderState=nullptr) {
-    SceneJournal::FlushPending();
     Matrix3 tm; view.GetAffineTM(tm);
     std::ostringstream s; s << std::setprecision(9) << generation << ':' << viewID << ':' << view.GetViewType();
     for(int r=0;r<4;++r) for(int c=0;c<3;++c) s << ':' << tm.GetRow(r)[c];
     s << ':' << view.GetFOV() << ':' << view.GetVPWorldWidth(orbitTarget)
       << ':' << view.getGW()->getWinSizeX() << ':' << view.getGW()->getWinSizeY();
-    s << ':' << GetCOREInterface()->GetTime() << ':' << SceneJournal::CurrentMutationSeq();
+    s << ':' << GetCOREInterface()->GetTime() << ':' << SceneChanges::Seq();
     s << ':' << view.IsGridVisible();
     auto* settings=static_cast<MaxSDK::Graphics::IViewportViewSetting*>(view.GetInterface(IVIEWPORT_SETTINGS_INTERFACE_ID));
     if(settings) s << ':' << settings->GetViewportVisualStyle() << ':' << settings->GetShowEdgedFaces();

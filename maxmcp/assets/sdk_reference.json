@@ -220,37 +220,27 @@
  },
  "Change": {
   "bases": [],
-  "doc": "A journal entry (a snapshot): seq, scene_seq, type ('added', 'name_changed', 'deleted', ...), node, name (when it happened), details.",
+  "doc": "What happened to one node since a mark(): node, name, what (['transform', 'material'], ['added'], ...).",
   "members": {
    "details": {
-    "doc": "What else the event recorded, as a dict, or None: a 'scene_patch' event holds operation_count, changed_count and handles, a 'plugin_patch' event created and properties (counts), an 'assign_renderer' event renderer.",
+    "doc": "None for a node's change. An edit no node reports has a dict: 'plugin_patch' created and properties (counts), 'assign_renderer' renderer.",
     "settable": false,
-    "type": "dict[str, int | str | list[int]] | None"
+    "type": "dict[str, int | str] | None"
    },
    "name": {
-    "doc": "The node's name when it happened; '' for an event without a node.",
+    "doc": "The node's name now, a deleted node's last one; '' when 3ds Max has dropped it, or without a node.",
     "settable": false,
     "type": "str"
    },
    "node": {
-    "doc": "The node the event is about, or None; a deleted node's raises NotFound when used.",
+    "doc": "The node, or None for an edit no node reports; a deleted node's raises NotFound when used.",
     "settable": false,
     "type": "_mx.Node | None"
    },
-   "scene_seq": {
-    "doc": "The scene's edit count once this event had happened.",
+   "what": {
+    "doc": "Its changes: 'added' or 'deleted' alone, or any of 'name', 'transform', 'geometry', 'modifiers', 'material', 'parent', 'layer', 'group', 'visibility', 'frozen', 'properties'.",
     "settable": false,
-    "type": "int"
-   },
-   "seq": {
-    "doc": "The event's number in the journal; pass a Mark or this to changes(since).",
-    "settable": false,
-    "type": "int"
-   },
-   "type": {
-    "doc": "What happened: 'added', 'deleted', 'name_changed', 'selection_changed', ...",
-    "settable": false,
-    "type": "str"
+    "type": "list[str]"
    }
   }
  },
@@ -846,15 +836,10 @@
  },
  "Mark": {
   "bases": [],
-  "doc": "A point in the scene's change journal: seq counts every event, scene_seq only persistent edits.",
+  "doc": "A point in the scene's edits, from mark(): give it to changes() or as expected=.",
   "members": {
    "scene_seq": {
-    "doc": "Count of persistent edits only; what expected= compares.",
-    "settable": false,
-    "type": "int"
-   },
-   "seq": {
-    "doc": "Count of every journal event so far, selection changes included.",
+    "doc": "The scene's edit count, a number to keep or pass on. A selection does not move it, nor does the time slider.",
     "settable": false,
     "type": "int"
    }
@@ -1882,7 +1867,7 @@
  "capabilities": "capabilities() -> dict\n\nWhat this 3ds Max has: its version, the renderer in use and those installed, which known plugins are installed (plugins: forest_pack, forest_lite, tyflow, railclone, phoenix_fd, as bools) and class counts. Keys: {'max_version', 'renderer', 'renderers', 'plugins', 'material_classes', 'geometry_classes', 'modifier_classes'}.",
  "capture_isolated": "capture_isolated(nodes: _mx.Node | str | collections.abc.Sequence[_mx.Node | str] | None = None) -> list[_mx.Capture]\n\nCapture each top-level hierarchy of the selection (or of nodes) alone, framed in the active view; instances share one image, and visibility and selection come back.",
  "capture_screen": "capture_screen(target: str = 'screen', crop: tuple[int, int, int, int] | None = None, max_width: int = 1600, max_height: int = 0, desktop: bool = False) -> _mx.Capture\n\nSave an open frame buffer or editor window (vray_vfb, corona_vfb, fstorm_vfb, tyflow_editor) to a JPEG, or the primary monitor with desktop=True (only when the user asked: it shows other applications); crop=(x, y, w, h) in its pixels: capture_screen('vray_vfb').",
- "changes": "changes(since: _mx.Mark | int) -> list[_mx.Change]\n\nPersistent scene edits after a Mark (or its seq), oldest first; selection changes are left out.",
+ "changes": "changes(since: _mx.Mark | int) -> list[_mx.Change]\n\nWhat was edited since a Mark (or its scene_seq), one Change per node, the oldest node first: the net result, so a node that came and went is not listed. Objects that only moved along with their parent are not listed either. Asking again gives the same answer.",
  "class_relationships": "class_relationships(pattern: str | None = None, superclass: str | None = None) -> list[dict[str, str | dict[str, list[str]]]]\n\nClasses whose parameters take nodes, materials, texmaps or other references: [{'class', 'superclass', 'accepts': {kind: [parameter names]}}], kind being node, material, texturemap, object or ref_target: class_relationships('*Scatter*', superclass='geometry').",
  "classes": {
   "collection": "Classes"
@@ -1912,7 +1897,7 @@
  "macros": {
   "collection": "Macros"
  },
- "mark": "mark() -> _mx.Mark\n\nMark the change journal: m = mark(); later, changes(m) lists the edits since and patch(ops, expected=m) refuses to run if there were any.",
+ "mark": "mark() -> _mx.Mark\n\nMark this point in the scene's edits: m = mark(); later, also in another script, changes(m) says what was edited since, by anyone, and patch(ops, expected=m) refuses to run if anything was.",
  "material_classes": "material_classes(pattern: str | None = None) -> list[str]\n\nMaterial class names materials.new() takes: material_classes('*PBR*').",
  "material_library": "material_library() -> list[_mx.Material | _mx.Texmap]\n\nThe current material library (currentMaterialLibrary): Materials and Texmaps.",
  "materials": {
@@ -1928,7 +1913,7 @@
  "osl": "osl(code: str, name: str = '', **params) -> _mx.Texmap\n\nCompile OSL code into an OSLMap and set its shader parameters; name defaults to the shader's.",
  "osl_info": "osl_info(shader: str) -> dict\n\nCompile an OSL shader (a .osl path or a name in 3ds Max's OSL folder) in a temporary map: params as describe() lines and outputs as (name, type). Keys: {'shader', 'path', 'params', 'outputs'}.",
  "overview": "overview() -> dict\n\nScene summary: object, hidden, frozen and root counts, nodes per class, material and modifier counts, layers in use. class_counts, materials and modifiers are {name: count}. Keys: {'object_count', 'hidden_count', 'frozen_count', 'root_count', 'class_counts', 'materials', 'modifiers', 'layers'}.",
- "patch": "patch(ops: collections.abc.Sequence[dict], expected: _mx.Mark | int | None = None, dry_run: bool = False, label: str = 'MCP Scene Patch') -> dict\n\nValidate, then apply node edits as one undo step, all or nothing: patch([{'op': 'rename', 'target': n, 'name': 'Wall'}, {'op': 'transform', 'target': 'Box001', 'move': (0, 0, 10)}]). Ops: rename (name); transform (relative move, rotate in degrees, scale; coordinate_system 'world' or 'local'); set_flags (hidden, frozen, renderable, cast_shadows, receive_shadows); set_parent (parent: a node or None, keep_transform). expected=mark() taken earlier (or its scene_seq) refuses a scene changed since; dry_run=True validates only. A target or parent is a node as resolve() takes it. The report's status is preflight (a dry run), applied, noop, or partial when a transform controller ignored part of an edit (listed in ignored); operations holds one entry per operation, touched the nodes, scene_seq and activity_seq the journal's before and after. Keys: {'dry_run', 'status', 'scene_seq', 'activity_seq', 'journal', 'counts', 'operations', 'transaction', 'touched', 'warnings'?, 'ignored'?, 'journal_event_count'?, 'undo_label'?}.",
+ "patch": "patch(ops: collections.abc.Sequence[dict], expected: _mx.Mark | int | None = None, dry_run: bool = False, label: str = 'MCP Scene Patch') -> dict\n\nValidate, then apply node edits as one undo step, all or nothing: patch([{'op': 'rename', 'target': n, 'name': 'Wall'}, {'op': 'transform', 'target': 'Box001', 'move': (0, 0, 10)}]). Ops: rename (name); transform (relative move, rotate in degrees, scale; coordinate_system 'world' or 'local'); set_flags (hidden, frozen, renderable, cast_shadows, receive_shadows); set_parent (parent: a node or None, keep_transform). expected=mark() taken earlier (or its scene_seq) refuses a scene changed since; dry_run=True validates only. A target or parent is a node as resolve() takes it. The report's status is preflight (a dry run), applied, noop, or partial when a transform controller ignored part of an edit (listed in ignored); operations holds one entry per operation, touched the nodes, scene_seq the edit count before and after. Keys: {'dry_run', 'status', 'scene_seq', 'counts', 'operations', 'transaction', 'touched', 'warnings'?, 'ignored'?, 'undo_label'?}.",
  "plugin_patch": "plugin_patch(edits: collections.abc.Iterable[tuple[dict, dict]], all_instances: bool = False) -> dict\n\nPatch several objects in one guarded undo step: plugin_patch([(s1, {'multiplier': 2}), (s2, {'size': 5})]). properties lists {'owner', 'name', 'before', 'value'} per edit. Keys: {'status', 'verification', 'transaction', 'properties'}.",
  "plugins": {
   "collection": "Plugins"

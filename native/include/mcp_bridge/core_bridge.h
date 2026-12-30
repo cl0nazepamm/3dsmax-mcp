@@ -1,7 +1,7 @@
 #pragma once
 // Core-side view of the shell. Core code (dispatcher, handlers, plugin access)
 // includes this header and never a shell header (bridge_gup.h,
-// main_thread_executor.h, dialog_watch.h, scene_journal.h, gdiplus_runtime.h,
+// main_thread_executor.h, dialog_watch.h, scene_changes.h, gdiplus_runtime.h,
 // agent_viewport.h, render_host.h, undo_records.h, qt_dialogs.h). Every call
 // here goes through the McpHostApi bound by McpCoreApi::initialize
 // (core_bridge.cpp).
@@ -51,29 +51,14 @@ void Bind(const McpHostApi* host);
 // never leave the main thread: MAXScript (HandlerHelpers::RunMAXScript).
 std::string RunOnMainThread(const std::function<std::string()>& work);
 
-namespace SceneJournal {
+// Safe from any thread: all but Epoch() run on Max's main thread.
+namespace SceneChanges {
+unsigned long long Seq();
+void Note(const std::string& type, const nlohmann::json& details = nlohmann::json::object());
+nlohmann::json Since(unsigned long long since);
 void Reset();
 unsigned long long Epoch();
-bool IsRegistered();
-bool FlushPending();
-unsigned long long CurrentSeq();
-unsigned long long CurrentMutationSeq();
-unsigned long long AppendSynthetic(const std::string& type,
-                                   const nlohmann::json& details = nlohmann::json::object());
-nlohmann::json ChangesSince(unsigned long long since, size_t limit = 256);
-nlohmann::json MutationChangesSince(unsigned long long since, size_t limit = 256);
-}  // namespace SceneJournal
-
-// scene_delta's per-session cursors, kept by the shell so they survive a core
-// reload. Thread-safe.
-namespace SceneDeltaCursors {
-struct Cursor {
-    unsigned long long journalSeq = 0;
-    unsigned long long epoch = 0;  // SceneJournal::Epoch() when it was set
-};
-bool Get(const std::string& session, Cursor& cursor);
-void Set(const std::string& session, const Cursor& cursor);
-}  // namespace SceneDeltaCursors
+}  // namespace SceneChanges
 
 namespace DialogWatch {
 // One bridge request on the calling thread (DialogWatch::RequestContext).

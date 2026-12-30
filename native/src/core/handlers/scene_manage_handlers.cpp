@@ -206,7 +206,7 @@ std::string NativeHandlers::ManageScene(const std::string& params, MCPBridgeGUP*
             // confirmation; keep it visible even if something left Max quiet.
             TempQuietMode prompts(FALSE);
             ip->FileFetch();
-            NativeHandlers::ResetSceneDeltaSessions();
+            McpHost::SceneChanges::Reset();
             return "Fetched (restored) held state";
         }
         if (action == "reset") {
@@ -216,7 +216,7 @@ std::string NativeHandlers::ManageScene(const std::string& params, MCPBridgeGUP*
             // as BLOCKED_BY_DIALOG.
             TempQuietMode prompts(FALSE);
             ip->FileReset(FALSE);
-            NativeHandlers::ResetSceneDeltaSessions();
+            McpHost::SceneChanges::Reset();
             return "Scene reset to empty";
         }
         if (action == "save") {

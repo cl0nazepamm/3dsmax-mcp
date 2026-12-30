@@ -10,7 +10,6 @@
 #include <functional>
 #include <mutex>
 #include <string>
-#include <vector>
 
 struct McpHostApi;
 
@@ -23,7 +22,7 @@ class McpCoreGate {
 public:
     enum class Admit { Entered, Busy, Unloaded };
 
-    // One shell -> core call (dispatch, releaseSession), counted while it lives.
+    // One shell -> core call (dispatch), counted while it lives.
     class Admission {
     public:
         explicit Admission(McpCoreGate& gate) : gate_(gate) { status_ = gate_.Enter(api_, inFlight_); }
@@ -121,67 +120,6 @@ private:
     bool swapping_ = false;
 };
 
-// Pipe sessions that closed while a reload held the gate. Their core-side
-// state (scene_delta's snapshot fallback) is released when the reload settles,
-// in the core that saw them if it is still bound; a core that replaced it
-// never saw them.
-class McpDeferredReleases {
-public:
-    // A pipe worker whose client disconnected: releases `session` in the
-    // bound core now, or records it while a reload holds the gate.
-    void Release(McpCoreGate& gate, const std::string& session) {
-        for (;;) {
-            {
-                McpCoreGate::Admission admission(gate);
-                if (admission.Status() == McpCoreGate::Admit::Entered) {
-                    admission.Api()->releaseSession(session.c_str());
-                    return;
-                }
-                if (admission.Status() == McpCoreGate::Admit::Unloaded) return;
-            }
-            // Busy. The reload reopens the gate before it takes this lock in
-            // Settle, so a gate still closed here means Settle will see the
-            // entry; an open one means it settled already: retry.
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (gate.Swapping()) {
-                sessions_.push_back(session);
-                return;
-            }
-        }
-    }
-
-    // The reload's pipe worker, after the gate reopened: releases the
-    // recorded sessions in `core` while it is still the bound core, or drops
-    // them (null `core`: the swap replaced or unbound it).
-    void Settle(McpCoreGate& gate, const McpCoreApi* core) {
-        std::vector<std::string> sessions;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            sessions.swap(sessions_);
-        }
-        if (!core) return;
-        for (const auto& session : sessions) {
-            McpCoreGate::Admission admission(gate);
-            if (admission.Status() == McpCoreGate::Admit::Entered && admission.Api() == core)
-                admission.Api()->releaseSession(session.c_str());
-        }
-    }
-
-    void Clear() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        sessions_.clear();
-    }
-
-    size_t Pending() const {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return sessions_.size();
-    }
-
-private:
-    mutable std::mutex mutex_;
-    std::vector<std::string> sessions_;
-};
-
 // ── Version gate ─────────────────────────────────────────────────
 // What this shell requires of a core.
 struct McpCoreExpectation {
@@ -214,7 +152,7 @@ inline std::string McpCoreMismatch(const McpCoreApi& api, const McpCoreExpectati
 
 // Every entry point present. Only meaningful once McpCoreMismatch passed.
 inline bool McpCoreTableComplete(const McpCoreApi& api) {
-    return api.initialize && api.shutdown && api.dispatch && api.releaseSession;
+    return api.initialize && api.shutdown && api.dispatch;
 }
 
 // ── Drain and swap ───────────────────────────────────────────────

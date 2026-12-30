@@ -2,7 +2,7 @@
 // The shell/core boundary of mcp_bridge, core side (host_api.h is the reverse).
 //
 // SHELL (mcp_bridge.gup): plugin registration, named pipe, main-thread
-// executor, dialog monitor and its Qt reader, scene journal, GDI+ lifetime,
+// executor, dialog monitor and its Qt reader, scene changes, GDI+ lifetime,
 // agent viewport, render_start's armed job, undo records and every callback
 // Max holds. CORE: command dispatch and the handlers. The shell reaches the
 // core only through McpCoreApi; the core reaches the shell only through
@@ -19,7 +19,7 @@
 
 // 2: hostApiVersion and iteratorDebugLevel; the core uses the host's
 // scene_delta cursors; shutdown leaves nothing registered with Max.
-constexpr int kMcpCoreApiVersion = 2;
+constexpr int kMcpCoreApiVersion = 3;
 
 // Receives UTF-8 bytes. write may run several times; the receiver appends and
 // copies before it returns. The side that created the sink owns its storage.
@@ -58,8 +58,6 @@ struct McpCoreApi {
     // Returns 0, or nonzero when an exception reached the boundary; the
     // response then has the pipe's "Internal bridge error" shape.
     int (*dispatch)(const char* requestJson, size_t requestLen, const char* clientSessionId, McpSink out);
-    // Pipe worker, after its client disconnected: drops per-client scene_delta state.
-    void (*releaseSession)(const char* clientSessionId);
 };
 
 // The core's single export.
