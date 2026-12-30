@@ -17,7 +17,7 @@
 
 namespace {
 
-// scene_delta cursors and in-flight labels for in-process callers.
+// In-flight label for in-process callers.
 constexpr const char* kPythonSession = "python-inproc";
 
 }  // namespace

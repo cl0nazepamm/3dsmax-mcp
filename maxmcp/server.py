@@ -217,7 +217,6 @@ def max_assistant() -> str:
 _KEPT = {
     "core.jobs": ("_jobs",),
     "tools.system.python_api": ("_SESSION", "_namespaces", "_unsent"),
-    "tools.scene._query_scene_core": ("_previous_snapshot",),
     "tools.mcg.mcg": ("_WORKSPACE_TEMP", "_GRAPHS", "_PATH_TO_GRAPH", "_SOURCES", "_CHECKPOINTS", "_USED_IDENTIFIERS"),
     "tools.cosmos._cosmos": ("_download_jobs",),
     "tools.rendering._textures": ("_read", "_told"),

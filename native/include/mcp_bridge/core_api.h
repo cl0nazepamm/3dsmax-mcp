@@ -17,8 +17,7 @@
 #include <cstring>
 #include <string>
 
-// 2: hostApiVersion and iteratorDebugLevel; the core uses the host's
-// scene_delta cursors; shutdown leaves nothing registered with Max.
+// 3: releaseSession removed; scene changes need no per-session cursors.
 constexpr int kMcpCoreApiVersion = 3;
 
 // Receives UTF-8 bytes. write may run several times; the receiver appends and

@@ -130,9 +130,7 @@ std::string FoldName(const std::string& value) {
     payload["hint"] = {
         {"expectedSceneSeq", expected},
         {"currentSceneSeq", current},
-        {"changes", expected < current
-            ? SceneReport::Groups(expected, 32)
-            : json::object()},
+        {"changes", SceneReport::Groups(expected, 32)},
         {"next", "Refresh scene state and retry with currentSceneSeq."},
     };
     throw std::runtime_error(payload.dump());

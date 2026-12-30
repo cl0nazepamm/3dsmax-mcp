@@ -12,8 +12,6 @@ from ._scene_reads import (
 )
 from ...core.max_client import MaxClient
 
-_previous_snapshot: dict | None = None
-
 VALID_ACTIONS = frozenset({"overview", "filter", "class", "property", "selection", "delta"})
 
 
@@ -163,61 +161,23 @@ def run_selection(client: MaxClient, detail: str = "full", max_items: int = 50) 
 
 
 def run_delta(client: MaxClient, capture: bool = False, unchanged_since: int = 0, limit: int = 100) -> str:
-    if client.native_available:
-        try:
-            payload: dict[str, object] = {}
-            if capture:
-                payload["capture"] = True
-            if unchanged_since > 0:
-                payload["unchanged_since"] = unchanged_since
-                payload["limit"] = limit
-            response = client.send_command(
-                json.dumps(payload) if payload else "",
-                cmd_type="native:scene_delta",
-            )
-            return response.get("result", "{}")
-        except RuntimeError:
-            pass
-
-    global _previous_snapshot
-    current = _capture_scene_state(client)
-
-    if _previous_snapshot is None or capture:
-        _previous_snapshot = current
-        return json.dumps({"baseline": True, "objectCount": len(current)})
-
-    prev_handles = set(_previous_snapshot.keys())
-    curr_handles = set(current.keys())
-
-    added = sorted(
-        ({"name": current[h]["name"], "class": current[h]["c"]} for h in curr_handles - prev_handles),
-        key=lambda o: o["name"],
+    if not client.native_available:
+        raise RuntimeError("query_scene(action='delta') requires the native 3ds Max bridge.")
+    if unchanged_since < 0:
+        raise ValueError("unchanged_since must be non-negative")
+    if limit < 1:
+        raise ValueError("limit must be at least 1")
+    payload: dict[str, object] = {}
+    if capture:
+        payload["capture"] = True
+    if unchanged_since > 0:
+        payload["unchanged_since"] = unchanged_since
+        payload["limit"] = limit
+    response = client.send_command(
+        json.dumps(payload) if payload else "",
+        cmd_type="native:scene_delta",
     )
-    removed = sorted(
-        ({"name": _previous_snapshot[h]["name"], "class": _previous_snapshot[h]["c"]} for h in prev_handles - curr_handles),
-        key=lambda o: o["name"],
-    )
-
-    modified = []
-    for h in curr_handles & prev_handles:
-        changes = _diff_objects(_previous_snapshot[h], current[h])
-        if changes:
-            modified.append({"name": current[h]["name"], **changes})
-    modified.sort(key=lambda o: o["name"])
-
-    _previous_snapshot = current
-
-    return json.dumps({
-        "added": added,
-        "removed": removed,
-        "modified": modified,
-        "counts": {
-            "added": len(added),
-            "removed": len(removed),
-            "modified": len(modified),
-            "total": len(current),
-        },
-    })
+    return response.get("result", "{}")
 
 
 def run_class_instances(
@@ -560,56 +520,6 @@ def _selection_full_maxscript(max_items: int) -> str:
         "{\"selected\":" + (total as string) + ",\"objects\":[" + arr + "]}"
     )"""
     )
-
-
-def _capture_scene_state(client: MaxClient) -> dict:
-    maxscript = r"""(
-        local esc = MCP_Server.escapeJsonString
-        local result = ""
-        local count = 0
-        for obj in objects do (
-            if count > 0 do result += ","
-            count += 1
-            local posStr = "[" + (obj.pos.x as string) + "," + \
-                           (obj.pos.y as string) + "," + \
-                           (obj.pos.z as string) + "]"
-            local matName = if obj.material != undefined then (esc obj.material.name) else ""
-            local cn = esc ((classOf obj) as string)
-            local hidden = if obj.isHidden then "true" else "false"
-            -- Key by node handle, not name: Max names aren't unique, and a name key
-            -- would collapse duplicate-named nodes into one entry (last wins).
-            local hkey = (getHandleByAnim obj) as string
-            result += "\"" + hkey + "\":{" + \
-                "\"name\":\"" + (esc obj.name) + "\"," + \
-                "\"c\":\"" + cn + "\"," + \
-                "\"p\":" + posStr + "," + \
-                "\"m\":\"" + matName + "\"," + \
-                "\"n\":" + (obj.modifiers.count as string) + "," + \
-                "\"h\":" + hidden + "}"
-        )
-        "{" + result + "}"
-    )"""
-    response = client.send_command(maxscript)
-    return json.loads(response.get("result", "{}"))
-
-
-def _round_pos(pos: list) -> list:
-    return [round(v, 1) for v in pos]
-
-
-def _diff_objects(prev: dict, curr: dict) -> dict:
-    changes = {}
-    if prev["c"] != curr["c"]:
-        changes["class"] = {"from": prev["c"], "to": curr["c"]}
-    if _round_pos(prev["p"]) != _round_pos(curr["p"]):
-        changes["position"] = {"from": prev["p"], "to": curr["p"]}
-    if prev["m"] != curr["m"]:
-        changes["material"] = {"from": prev["m"] or None, "to": curr["m"] or None}
-    if prev["n"] != curr["n"]:
-        changes["modifierCount"] = {"from": prev["n"], "to": curr["n"]}
-    if prev["h"] != curr["h"]:
-        changes["hidden"] = {"from": prev["h"], "to": curr["h"]}
-    return changes
 
 
 def _class_instances_refs_maxscript(class_name: str, superclass: str, limit: int) -> str:

@@ -359,7 +359,7 @@ EXTRA_NATIVE_SCENE_READS: list[tuple[str, dict, int, str]] = [
     ("native:scene_info", {"class_name": "Box", "limit": 5}, TIER_READ, "query_scene_filter"),
     ("native:selection", {}, TIER_READ, "query_scene_selection_compact"),
     ("native:selection_snapshot", {"max_items": 5}, TIER_READ, "query_scene_selection"),
-    ("native:scene_delta", {"capture": True}, TIER_READ, "query_scene_delta"),
+    ("native:scene_delta", {}, TIER_READ, "query_scene_delta"),
     ("native:find_class_instances", {"class_name": "Box", "limit": 5}, TIER_READ, "query_scene_class"),
     ("native:find_objects_by_property", {"property_name": "name"}, TIER_READ, "query_scene_property"),
 ]
