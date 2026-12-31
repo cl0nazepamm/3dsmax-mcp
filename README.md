@@ -35,7 +35,7 @@ The installer includes Python and it's dependencies.
 
 | Area | Capabilities |
 | --- | --- |
-| **Scene & Hierarchy** | Microsecond `sdk` collections (`nodes`, `selection`, `layers`, `groups`, `selection_sets`), transforms, instancing, delta queries |
+| **Scene & Hierarchy** | Microsecond `sdk` collections (`nodes`, `selection`, `layers`, `groups`, `selection_sets`), transforms, instancing |
 | **Modeling & QA** | Primitives, `extrude`, `lathe`, `sweep`, `array`, `mirror`, `scatter`, `align` and `drop` in one line each, Editable Poly `mesh_edit` with cage hash guards, parametric `curve_model` & `loft_mesh`, `boolean_operation`, `geometry_qa`, `contact_check` |
 | **Materials & Shading** | Material graph inspection & rewiring, `OpenPBR` / `Physical` / renderer-native materials, procedural **OSL** shader authoring & compilation, texture-to-material builders |
 | **Lighting & Rendering** | Unified `render_setup` with SI light units & EV100 camera exposure across **V-Ray**, **Corona**, **Octane** (+ Standalone bridge), **Arnold**, **FStorm**, **ART**, and **Scanline** |

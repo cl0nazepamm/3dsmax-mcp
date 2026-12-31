@@ -1,9 +1,8 @@
-// Scene identity and state: hierarchy paths and NodeRefs, what changed
-// (marks and the edits after them), preflighted batch edits (scene_patch),
-// scene QA, queries over every node, instances, dependents, reference trees
-// and undo.
+// Scene identity and state: hierarchy paths and NodeRefs, preflighted batch
+// edits (scene_patch), scene QA, queries over every node, instances,
+// dependents, reference trees and undo.
 //
-// Batch edits, QA, the changes, undo and the class reports reuse the bridge's
+// Batch edits, QA, undo and the class reports reuse the bridge's
 // handlers in-process. Per-node reads walk the SDK, so their class names are
 // the ones Node.class_name reports.
 #include "mx_common.h"
@@ -11,9 +10,6 @@
 // What the scene members take and give, named for their signatures. Each text
 // is read off the code that uses or makes the value.
 
-// A point in the scene's edits (SeqOf): a Mark from mark(), or the scene_seq it
-// holds as a number.
-MX_ARG_TYPE(MarkArg, "_mx.Mark | int")
 // A node by reference (ResolveRef): a Node, a name, a '/Parent/Child' path, a
 // handle, or a dict of 'handle', 'name' and 'path' whose parts name one node.
 MX_ARG_TYPE(NodeRefArg, "_mx.Node | str | int | dict[str, str | int]")
@@ -22,9 +18,6 @@ MX_ARG_TYPE(NodeRefArg, "_mx.Node | str | int | dict[str, str | int]")
 MX_ARG_TYPE(PatchOpsArg, "collections.abc.Sequence[dict]")
 // The checks or repairs of scene_qa (Tokens): one name, or a list or tuple of names.
 MX_ARG_TYPE(QaNamesArg, "str | collections.abc.Sequence[str]")
-// What is known of an edit no node reports (Changes): the counts of a
-// plugin_patch, the renderer's name of an assign_renderer; None for a node's.
-MX_RESULT_TYPE(ChangeDetails, "dict[str, int | str] | None")
 // A field of a class_relationships() entry: its 'class' or 'superclass' name,
 // or 'accepts', the parameter names by the kind of reference they take.
 MX_RESULT_TYPE(ClassRelationField, "str | dict[str, list[str]]")
@@ -44,17 +37,6 @@ inline namespace MX_ABI_TAG {
 using json = nlohmann::json;
 
 namespace {
-
-struct SceneMark {
-    unsigned long long scene_seq = 0;
-};
-
-struct SceneChange {
-    std::vector<std::string> what;
-    std::string name;
-    std::optional<Node> node;
-    nb::object details;
-};
 
 // Public classes of some superclasses that share one name.
 struct ClassMatch {
@@ -134,7 +116,7 @@ const std::vector<SClass_ID> kUsedSupers = {
 
 // ── Reports ──────────────────────────────────────────────────────
 
-// "sceneSeq" -> "scene_seq"; snake_case keys stay as they are.
+// "dryRun" -> "dry_run"; snake_case keys stay as they are.
 static std::string SnakeCase(const std::string& key) {
     std::string out;
     for (const char c : key) {
@@ -301,48 +283,6 @@ static auto InContext(const std::string& where, F&& f) -> decltype(f()) {
     }
 }
 
-// ── What changed ─────────────────────────────────────────────────
-// 3ds Max gathers the changes and the bridge counts them (scene_changes.h);
-// scene_delta reads both.
-
-static SceneMark CurrentMark() {
-    return SceneMark{NativeJson("native:scene_delta", json::object()).at("sceneSeq").get<unsigned long long>()};
-}
-
-// A Mark's scene_seq, or that number itself.
-static unsigned long long SeqOf(nb::handle value, const std::string& what) {
-    if (nb::isinstance<SceneMark>(value)) return nb::cast<SceneMark>(value).scene_seq;
-    if (IsInteger(value) && nb::cast<long long>(value) > 0) return (unsigned long long)nb::cast<long long>(value);
-    throw BadParam(what + " is a Mark from mark() or its scene_seq, not " + ReprOf(value));
-}
-
-static void CheckExpected(unsigned long long expected) {
-    const unsigned long long now = CurrentMark().scene_seq;
-    if (now != expected)
-        throw MaxError("the scene changed since scene_seq " + std::to_string(expected) + " (now " + std::to_string(now) +
-                       "); changes(" + std::to_string(expected) + ") says what. Re-read what the edit depends on, "
-                       "then pass expected=mark()");
-}
-
-static std::vector<SceneChange> Changes(MarkArg since) {
-    const unsigned long long from = SeqOf(since.value, "since");
-    const json report = NativeJson("native:scene_delta", {{"unchanged_since", from}, {"nodes", true}});
-    if (report.value("incomplete", false))
-        throw MaxError("the scene was replaced since scene_seq " + std::to_string(from) +
-                       " (new, open, reset, fetch), more changed than is kept, or that count is from another session; "
-                       "read the scene again and take a new mark()");
-    std::vector<SceneChange> out;
-    for (const json& node : report.at("nodes"))
-        out.push_back({node.at("what").get<std::vector<std::string>>(), node.at("name").get<std::string>(),
-                       Node{(AnimHandle)node.at("handle").get<unsigned long long>()}, nb::none()});
-    for (json edit : report.value("other", json::array())) {
-        const std::string what = edit.at("what").get<std::string>();
-        edit.erase("what");
-        out.push_back({{what}, "", std::nullopt, ToReport(edit)});
-    }
-    return out;
-}
-
 // ── Batch edits ──────────────────────────────────────────────────
 
 // One scene_patch operation, its target and parent resolved to handles.
@@ -366,7 +306,7 @@ static json PatchOp(nb::handle op, size_t index) {
     });
 }
 
-static nb::dict Patch(PatchOpsArg given, MarkArg expected, bool dryRun, const std::string& label) {
+static nb::dict Patch(PatchOpsArg given, bool dryRun, const std::string& label) {
     RequireMain();
     const nb::handle ops = given.value;
     if (!nb::isinstance<nb::list>(ops) && !nb::isinstance<nb::tuple>(ops))
@@ -376,11 +316,6 @@ static nb::dict Patch(PatchOpsArg given, MarkArg expected, bool dryRun, const st
     for (nb::handle op : ops) operations.push_back(PatchOp(op, index++));
     if (operations.empty()) throw BadParam("patch needs at least one operation");
     json args = {{"operations", operations}, {"dry_run", dryRun}, {"label", label}};
-    if (!expected.is_none()) {
-        const unsigned long long seq = SeqOf(expected.value, "expected");
-        CheckExpected(seq);
-        args["expected_scene_seq"] = seq;
-    }
     // The handler replies with an object, which ToReport gives as a dict.
     return nb::borrow<nb::dict>(ToReport(NativeJson("native:scene_patch", args)));
 }
@@ -405,7 +340,7 @@ static std::vector<Node> Rename(nb::dict renames) {
 
 // ── Scene QA ─────────────────────────────────────────────────────
 
-static nb::dict SceneQA(QaNamesArg checks, NodesOrNone nodes, QaNamesArg fix, bool dryRun, MarkArg expected,
+static nb::dict SceneQA(QaNamesArg checks, NodesOrNone nodes, QaNamesArg fix, bool dryRun,
                         std::optional<double> farFromOrigin) {
     RequireMain();
     const bool fixing = !fix.is_none();
@@ -431,12 +366,6 @@ static nb::dict SceneQA(QaNamesArg checks, NodesOrNone nodes, QaNamesArg fix, bo
         args["handles"] = handles;
     }
     const bool apply = fixing && !dryRun;
-    if (!expected.is_none()) {
-        if (!apply) throw BadParam("expected guards a fix that applies; a scan or a dry run changes nothing");
-        const unsigned long long seq = SeqOf(expected.value, "expected");
-        CheckExpected(seq);
-        args["expected_scene_seq"] = seq;
-    }
     // The handler replies with an object, which ToReport gives as a dict.
     return nb::borrow<nb::dict>(ToReport(NativeJson(apply ? "native:scene_qa_fix" : "native:scene_qa_scan", args)));
 }
@@ -809,32 +738,6 @@ static nb::dict ScenePatterns() {
 // ── Binding ──────────────────────────────────────────────────────
 
 void BindScene(nb::module_& m) {
-    nb::class_<SceneMark>(m, "Mark",
-        "A point in the scene's edits, from mark(): give it to changes() or as expected=.")
-        .def_ro("scene_seq", &SceneMark::scene_seq,
-            "The scene's edit count, a number to keep or pass on. A selection does not move it, nor does the time slider.")
-        .def("__repr__", [](const SceneMark& mark) {
-            return "<Mark scene_seq=" + std::to_string(mark.scene_seq) + ">";
-        });
-
-    nb::class_<SceneChange>(m, "Change",
-        "What happened to one node since a mark(): node, name, what (['transform', 'material'], ['added'], ...).")
-        .def_ro("what", &SceneChange::what,
-            "Its changes: 'added' or 'deleted' alone, or any of 'name', 'transform', 'geometry', 'modifiers', 'material', "
-            "'parent', 'layer', 'group', 'visibility', 'frozen', 'properties'.")
-        .def_ro("name", &SceneChange::name,
-            "The node's name now, a deleted node's last one; '' when 3ds Max has dropped it, or without a node.")
-        .def_prop_ro("node", [](const SceneChange& change) { return change.node; },
-            "The node, or None for an edit no node reports; a deleted node's raises NotFound when used.")
-        .def_prop_ro("details", [](const SceneChange& change) { return ChangeDetails{change.details}; },
-            "None for a node's change. An edit no node reports has a dict: 'plugin_patch' created and properties "
-            "(counts), 'assign_renderer' renderer.")
-        .def("__repr__", [](const SceneChange& change) {
-            std::string what;
-            for (const std::string& kind : change.what) what += (what.empty() ? "" : ", ") + kind;
-            return "<Change " + (change.name.empty() ? "" : "'" + change.name + "' ") + what + ">";
-        });
-
     AddProperty<Node>("path", [](const Node& n) { return NodeRefs::BuildPath(Resolve(n)); },
         "Hierarchy path from the scene root, '/Rig/Camera'; '/' in a name is written '~1' and '~' is '~0'.");
     AddProperty<Node>("instances", &Instances,
@@ -850,36 +753,28 @@ void BindScene(nb::module_& m) {
     m.def("resolve", [](NodeRefArg ref) { return Wrap(ResolveRef(ref.value)); }, "ref"_a,
           "Node by '/Parent/Child' path, name, handle or Node, or by a {'handle', 'name', 'path'} dict whose "
           "parts must agree.");
-    m.def("mark", &CurrentMark,
-          "Mark this point in the scene's edits: m = mark(); later, also in another script, changes(m) says what was "
-          "edited since, by anyone, and patch(ops, expected=m) refuses to run if anything was.");
-    m.def("changes", &Changes, "since"_a,
-          "What was edited since a Mark (or its scene_seq), one Change per node, the oldest node first: the net result, "
-          "so a node that came and went is not listed. Objects that only moved along with their parent are not listed "
-          "either. Asking again gives the same answer.");
-    m.def("patch", &Patch, "ops"_a, "expected"_a.none() = nb::none(), "dry_run"_a = false, "label"_a = "MCP Scene Patch",
+    m.def("patch", &Patch, "ops"_a, "dry_run"_a = false, "label"_a = "MCP Scene Patch",
           "Validate, then apply node edits as one undo step, all or nothing: patch([{'op': 'rename', 'target': n, "
           "'name': 'Wall'}, {'op': 'transform', 'target': 'Box001', 'move': (0, 0, 10)}]). Ops: rename (name); "
           "transform (relative move, rotate in degrees, scale; coordinate_system 'world' or 'local'); set_flags "
           "(hidden, frozen, renderable, cast_shadows, receive_shadows); set_parent (parent: a node or None, "
-          "keep_transform). expected=mark() taken earlier (or its scene_seq) refuses a scene changed since; dry_run=True "
-          "validates only. A target or parent is a node as resolve() takes it. The report's status is preflight (a dry "
-          "run), applied, noop, or partial when a transform controller ignored part of an edit (listed in ignored); "
-          "operations holds one entry per operation, touched the nodes, scene_seq the edit count "
-          "before and after. Keys: {'dry_run', 'status', 'scene_seq', 'counts', 'operations', 'transaction', "
+          "keep_transform). dry_run=True validates only. A target or parent is a node as resolve() takes it. The report's "
+          "status is preflight (a dry run), applied, noop, or partial when a transform controller ignored part of an edit "
+          "(listed in ignored); operations holds one entry per operation, touched the nodes. "
+          "Keys: {'dry_run', 'status', 'counts', 'operations', 'transaction', "
           "'touched', 'warnings'?, 'ignored'?, 'undo_label'?}.");
     m.def("rename", &Rename, "renames"_a,
           "Rename nodes as one undo step, all or nothing: rename({'Box001': 'Wall_A', node: 'Wall_B'}); "
           "refuses names that would be shared.");
     m.def("scene_qa", &SceneQA, "checks"_a.none() = nb::none(), "nodes"_a.none() = nb::none(), "fix"_a.none() = nb::none(),
-          "dry_run"_a = false, "expected"_a.none() = nb::none(), "far_from_origin"_a = nb::none(),
+          "dry_run"_a = false, "far_from_origin"_a = nb::none(),
           "Scan scene hygiene (names, transforms, hierarchy, groups, timeline; no mesh checks) or repair it: "
           "scene_qa(fix=['name_collisions', 'empty_names']). checks and fix take one name or a list; nodes= limits "
-          "the scope; expected= guards a fix as in patch(). A scan reports summary and issues "
+          "the scope. A scan reports summary and issues "
           "[{'code', 'severity', 'message', 'node'?, 'details'?}]; a fix reports the scan before and what it planned "
           "(dry_run=True) or applied, with the scan after. Keys: {'action', 'mesh_checks_included', 'scope'?, "
-          "'scene_seq'?, 'scanned_nodes'?, 'checks'?, 'summary'?, 'issues'?, 'truncated'?, 'timeline'?, 'dry_run'?, "
-          "'scene_seq_before'?, 'scene_seq_after'?, 'fixes'?, 'before'?, 'planned'?, 'applied_count'?, 'applied'?, "
+          "'scanned_nodes'?, 'checks'?, 'summary'?, 'issues'?, 'truncated'?, 'timeline'?, 'dry_run'?, "
+          "'fixes'?, 'before'?, 'planned'?, 'applied_count'?, 'applied'?, "
           "'after'?, 'status'?, 'warnings'?}.");
     m.def("overview", &Overview,
           "Scene summary: object, hidden, frozen and root counts, nodes per class, material and modifier counts, "

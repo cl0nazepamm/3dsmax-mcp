@@ -2,7 +2,7 @@
 #include "mcp_bridge/core_host.h"
 #include "mcp_bridge/handler_helpers.h"
 #include "mcp_bridge/gdiplus_runtime.h"
-#include "mcp_bridge/scene_changes.h"
+#include "mcp_bridge/scene_epoch.h"
 #include "mcp_bridge/agent_viewport.h"
 #include "mcp_bridge/dialog_watch.h"
 #include "mcp_bridge/qt_dialogs.h"
@@ -209,7 +209,7 @@ DWORD MCPBridgeShellGUP::Start() {
     });
     DialogWatch::Start({QtDialogs::Snapshot, QtDialogs::Click});
     StartPipe();
-    SceneChanges::Start();
+    SceneEpoch::Start();
     MainThreadExecutor::SetHold(RenderHost::Rendering);
 
     // Render automation: hook NOTIFY_POST_RENDER so render_start jobs emit a
@@ -227,7 +227,7 @@ void MCPBridgeShellGUP::Stop() {
     executor_.StopAccepting();
     AgentViewport::Shutdown(true);
     MainThreadExecutor::SetHold(nullptr);
-    SceneChanges::Stop();
+    SceneEpoch::Stop();
     RenderHost::UnregisterNotifications();
 
     StopPipe();

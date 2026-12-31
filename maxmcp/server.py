@@ -202,7 +202,7 @@ def max_assistant() -> str:
         "MCG mutations use opaque graph_id values and expected hashes; never ask the user to copy, compile, run, or install a generated graph manually. Keep retries bounded to eight iterations and do not call mcg_reload_operators in the normal per-graph loop.\n"
         "Prefer dedicated tools over raw MAXScript when available.\n"
         "Inspect objects/properties before edits when you do not already have the needed data.\n"
-        "After any meaningful mutation, verify with query_scene(action=delta, unchanged_since=<sceneSeq from before>) or re-inspect.\n"
+        "After any meaningful mutation, re-inspect what you changed.\n"
         "Work in natural language with the user, but keep scripts explicit about what they read and change.\n"
         "DO NOT render or start an interactive preview unless the user asks.\n"
         "Open agent_viewport before captures (capture_viewport / capture_multi_view) so you never move the user's view.\n"

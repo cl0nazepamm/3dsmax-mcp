@@ -3,7 +3,6 @@
 #include "mcp_bridge/core_bridge.h"
 #include "mcp_bridge/handler_helpers.h"
 #include "mcp_bridge/node_ref.h"
-#include "mcp_bridge/scene_report.h"
 
 #include <hold.h>
 
@@ -43,11 +42,6 @@ struct PlannedOperation {
     json args = json::object();
     json proof = json::object();
     bool changed = false;
-};
-
-struct ExpectedSequence {
-    bool present = false;
-    unsigned long long value = 0;
 };
 
 // Raised when every operation was ignored; the transaction is already
@@ -116,60 +110,6 @@ std::string FoldName(const std::string& value) {
     json hint = extra.is_object() ? extra : json::object();
     hint["operationIndex"] = index;
     throw std::runtime_error(StructuredErrorPayload(code, message, hint));
-}
-
-[[noreturn]] void ThrowSceneConflict(
-    unsigned long long expected,
-    unsigned long long current,
-    const std::string& message) {
-    json payload;
-    payload["type"] = "NativeError";
-    payload["message"] = message;
-    payload["code"] = "SCENE_CONFLICT";
-    payload["retryable"] = true;
-    payload["hint"] = {
-        {"expectedSceneSeq", expected},
-        {"currentSceneSeq", current},
-        {"changes", SceneReport::Groups(expected, 32)},
-        {"next", "Refresh scene state and retry with currentSceneSeq."},
-    };
-    throw std::runtime_error(payload.dump());
-}
-
-ExpectedSequence ParseExpectedSequence(const json& payload) {
-    ExpectedSequence result;
-    if (!payload.contains("expected_scene_seq") || payload["expected_scene_seq"].is_null()) {
-        return result;
-    }
-    result.present = true;
-    const json& value = payload["expected_scene_seq"];
-    try {
-        if (value.is_number_unsigned()) {
-            result.value = value.get<unsigned long long>();
-            return result;
-        }
-        if (value.is_number_integer()) {
-            const long long parsed = value.get<long long>();
-            if (parsed >= 0) {
-                result.value = static_cast<unsigned long long>(parsed);
-                return result;
-            }
-        }
-        if (value.type() == json::value_t::string) {
-            const std::string text = value.get<std::string>();
-            if (text.empty() || !std::all_of(text.begin(), text.end(), [](unsigned char ch) {
-                    return std::isdigit(ch) != 0;
-                })) {
-                throw std::invalid_argument("not a decimal sequence");
-            }
-            size_t consumed = 0;
-            result.value = std::stoull(text, &consumed);
-            if (consumed == text.size()) return result;
-        }
-    } catch (...) {
-    }
-    throw std::runtime_error(StructuredErrorPayload(
-        "BAD_PARAM", "expected_scene_seq must be a non-negative integer."));
 }
 
 json PointJson(const Point3& point) {
@@ -647,7 +587,6 @@ std::string NativeHandlers::ResolveNodeRefs(const std::string& params, MCPBridge
 
         json result;
         result["refs"] = std::move(resolved);
-        result["sceneSeq"] = McpHost::SceneChanges::Seq();
         return result.dump();
     });
 }
@@ -680,34 +619,16 @@ std::string NativeHandlers::ScenePatch(const std::string& params, MCPBridgeGUP* 
                 "BAD_PARAM", "label must contain 1 to 128 UTF-8 bytes."));
         }
 
-        const ExpectedSequence expected = ParseExpectedSequence(payload);
-        const unsigned long long beforeSeq = McpHost::SceneChanges::Seq();
-        if (expected.present && expected.value != beforeSeq) {
-            ThrowSceneConflict(
-                expected.value, beforeSeq, "Scene changed since expected_scene_seq.");
-        }
-
         Interface* ip = GetCOREInterface();
         const TimeValue time = ip->GetTime();
         std::vector<INode*> allNodes;
         std::vector<PlannedOperation> plan = BuildPlan(
             payload["operations"], ip, time, allNodes);
 
-        const unsigned long long readySeq = McpHost::SceneChanges::Seq();
-        if (readySeq != beforeSeq) {
-            ThrowSceneConflict(
-                beforeSeq, readySeq, "Scene changed while scene_patch was preflighting.");
-        }
-
         size_t changedCount = ChangedCount(plan);
         json result;
         result["dryRun"] = dryRun;
         result["status"] = dryRun ? "preflight" : (changedCount ? "applied" : "noop");
-        result["sceneSeq"] = {
-            {"before", beforeSeq},
-            {"after", beforeSeq},
-        };
-        if (expected.present) result["sceneSeq"]["expected"] = expected.value;
         result["counts"] = {
             {"operations", plan.size()},
             {"changed", changedCount},
@@ -800,7 +721,6 @@ std::string NativeHandlers::ScenePatch(const std::string& params, MCPBridgeGUP* 
                 {{"operationIndex", applyingIndex}, {"rollback", "cancelled"}}));
         }
 
-        result["sceneSeq"]["after"] = McpHost::SceneChanges::Seq();
         result["undoLabel"] = label;
         return result.dump();
     });

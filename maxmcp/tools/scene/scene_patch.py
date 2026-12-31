@@ -17,7 +17,7 @@ def _require_native() -> None:
 
 @mcp.tool()
 def resolve_node_refs(refs: list[dict[str, Any]]) -> str:
-    """Resolve NodeRefs to canonical identities plus the scene's edit count, sceneSeq.
+    """Resolve NodeRefs to canonical identities.
 
     Each ref accepts ``handle``, ``name``, or ``path``. Paths are absolute
     JSON-Pointer hierarchy paths, for example ``/Rig/Camera``; ``~1`` escapes
@@ -25,10 +25,6 @@ def resolve_node_refs(refs: list[dict[str, Any]]) -> str:
     selectors cross-checks them instead of silently retargeting a stale handle.
     Name-only refs must be globally unique and path-only refs must be unique at
     every hierarchy segment.
-
-    ``sceneSeq`` moves with every edit to the scene, by anyone, but not with a
-    selection. Give it to scene_patch as ``expected_scene_seq``, or to
-    query_scene(action="delta") as ``unchanged_since``.
     """
     if not refs:
         raise ValueError("refs must be a non-empty list of NodeRef objects")
@@ -43,7 +39,6 @@ def resolve_node_refs(refs: list[dict[str, Any]]) -> str:
 @mcp.tool()
 def scene_patch(
     operations: list[dict[str, Any]],
-    expected_scene_seq: int | None = None,
     dry_run: bool = False,
     label: str = "MCP Scene Patch",
 ) -> str:
@@ -60,18 +55,14 @@ def scene_patch(
     - ``set_parent``: required ``parent`` NodeRef or null (detach), plus optional
       ``keep_transform``.
 
-    Pass ``expected_scene_seq`` from ``resolve_node_refs`` to reject plans made
-    stale by persistent scene edits. Selection and sub-object selection do not
-    invalidate this token. ``dry_run`` performs the same resolution and validation
-    without opening an undo hold or changing the scene. All refs and operations
+    ``dry_run`` performs the same resolution and validation without opening an
+    undo hold or changing the scene. All refs and operations
     are resolved against the pre-patch scene and validated before the first edit;
     use handles when a patch renames or reparents a target. An apply failure
     cancels the native hold.
     """
     if not operations:
         raise ValueError("operations must be a non-empty list")
-    if expected_scene_seq is not None and expected_scene_seq < 0:
-        raise ValueError("expected_scene_seq must be non-negative")
     _require_native()
 
     payload: dict[str, Any] = {
@@ -79,8 +70,6 @@ def scene_patch(
         "dry_run": bool(dry_run),
         "label": label,
     }
-    if expected_scene_seq is not None:
-        payload["expected_scene_seq"] = expected_scene_seq
 
     response = client.send_command(
         json.dumps(payload),

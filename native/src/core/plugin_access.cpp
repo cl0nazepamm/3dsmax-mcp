@@ -34,7 +34,7 @@ std::string Hash(const json& value) {
     std::ostringstream out; out << std::hex << hash; return out.str();
 }
 std::string Session() {
-    return std::to_string(GetCurrentProcessId()) + ":" + std::to_string(McpHost::SceneChanges::Epoch());
+    return std::to_string(GetCurrentProcessId()) + ":" + std::to_string(McpHost::SceneEpoch::Current());
 }
 std::string Lower(std::string text) {
     std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return (char)std::tolower(c); });
@@ -643,7 +643,6 @@ json AssignRenderer(const json& p) {
         ip->AssignRenderer(RS_Production,kept);
         if(ip->GetRenderer(RS_Production)!=kept) Fail("VERIFY_MISMATCH","The production renderer did not change.");
         KeepReplacedRenderer(nullptr);
-        McpHost::SceneChanges::Note("assign_renderer",{{"renderer",Identity(Descriptor(ClassRef(kept)))["name"]}});
         return {{"status","restored"},{"context",Context()}};
     }
     auto* cd=Descriptor(p.at("class_ref"));
@@ -660,7 +659,6 @@ json AssignRenderer(const json& p) {
         if(now!=renderer) renderer->MaybeAutoDelete();
         Fail("VERIFY_MISMATCH","The production renderer did not change.");
     }
-    McpHost::SceneChanges::Note("assign_renderer",{{"renderer",Identity(cd)["name"]}});
     return {{"status","assigned"},{"replaced",replaced},{"context",Context()}};
 }
 
@@ -811,7 +809,6 @@ json Apply(const json& p) {
         json result={{"status","applied"},{"resources",resources},{"properties",proofs},{"transforms",placed},{"assigned",worn.size()},{"verification","typed_readback_matched"},{"transaction","one_native_hold"},{"context",Context()}};
         McpHost::DialogWatch::ThrowIfDismissed();
         theHold.Accept(_M("MCP Plugin Edit")); committed=true;
-        McpHost::SceneChanges::Note("plugin_patch",{{"created",resources.size()},{"properties",proofs.size()}});
         ScriptHold::Redraw(t);
         return result;
     } catch(...) {

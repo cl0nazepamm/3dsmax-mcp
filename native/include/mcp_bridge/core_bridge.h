@@ -1,7 +1,7 @@
 #pragma once
 // Core-side view of the shell. Core code (dispatcher, handlers, plugin access)
 // includes this header and never a shell header (bridge_gup.h,
-// main_thread_executor.h, dialog_watch.h, scene_changes.h, gdiplus_runtime.h,
+// main_thread_executor.h, dialog_watch.h, scene_epoch.h, gdiplus_runtime.h,
 // agent_viewport.h, render_host.h, undo_records.h, qt_dialogs.h). Every call
 // here goes through the McpHostApi bound by McpCoreApi::initialize
 // (core_bridge.cpp).
@@ -51,14 +51,11 @@ void Bind(const McpHostApi* host);
 // never leave the main thread: MAXScript (HandlerHelpers::RunMAXScript).
 std::string RunOnMainThread(const std::function<std::string()>& work);
 
-// Safe from any thread: all but Epoch() run on Max's main thread.
-namespace SceneChanges {
-unsigned long long Seq();
-void Note(const std::string& type, const nlohmann::json& details = nlohmann::json::object());
-nlohmann::json Since(unsigned long long since);
-void Reset();
-unsigned long long Epoch();
-}  // namespace SceneChanges
+// How often the scene was replaced (scene_epoch.h). Any thread.
+namespace SceneEpoch {
+unsigned long long Current();
+void Replaced();
+}  // namespace SceneEpoch
 
 namespace DialogWatch {
 // One bridge request on the calling thread (DialogWatch::RequestContext).

@@ -87,7 +87,7 @@ set(MCP_SHELL_SOURCES
     src/shell/bridge_health.cpp
     src/shell/qt_dialogs.cpp
     src/shell/gdiplus_runtime.cpp
-    src/shell/scene_changes.cpp
+    src/shell/scene_epoch.cpp
     src/shell/agent_viewport.cpp
     src/shell/render_host.cpp
     src/shell/undo_records.cpp
@@ -131,7 +131,6 @@ set(MCP_CORE_SOURCES
     src/core/handlers/tyflow_handlers.cpp
     src/core/handlers/plugin_introspect_handlers.cpp
     src/core/plugin_access.cpp
-    src/core/scene_report.cpp
     src/core/handlers/plugin_access_handlers.cpp
     src/core/handlers/param_handlers.cpp
     src/core/handlers/organize_handlers.cpp
@@ -406,10 +405,6 @@ if(MCP_BUILD_TRANSACTION_POLICY_TESTS)
     add_executable(transaction_policy_tests tests/transaction_policy_tests.cpp)
     target_include_directories(transaction_policy_tests PRIVATE include third_party)
     add_test(NAME transaction_policy COMMAND transaction_policy_tests)
-    add_executable(scene_changes_tests tests/scene_changes_tests.cpp)
-    target_include_directories(scene_changes_tests PRIVATE include third_party)
-    target_compile_definitions(scene_changes_tests PRIVATE NOMINMAX)
-    add_test(NAME scene_changes COMMAND scene_changes_tests)
     add_executable(capture_region_tests tests/capture_region_tests.cpp)
     target_include_directories(capture_region_tests PRIVATE include third_party)
     add_test(NAME capture_region COMMAND capture_region_tests)
@@ -498,7 +493,7 @@ endif()
 
 option(MCP_BUILD_AGENT_VIEWPORT_PROBE "Build optional live agent viewport SDK test harness" OFF)
 if(MCP_BUILD_AGENT_VIEWPORT_PROBE)
-    add_library(agent_viewport_probe SHARED tests/agent_viewport_probe.cpp src/shell/agent_viewport.cpp src/shared/spatial_snapshot.cpp src/shell/scene_changes.cpp src/core/handlers/viewport_handlers.cpp src/core/handlers/job_handlers.cpp src/shell/gdiplus_runtime.cpp src/shell/main_thread_executor.cpp src/shell/dialog_watch.cpp
+    add_library(agent_viewport_probe SHARED tests/agent_viewport_probe.cpp src/shell/agent_viewport.cpp src/shared/spatial_snapshot.cpp src/shell/scene_epoch.cpp src/core/handlers/viewport_handlers.cpp src/core/handlers/job_handlers.cpp src/shell/gdiplus_runtime.cpp src/shell/main_thread_executor.cpp src/shell/dialog_watch.cpp
         src/core/core_bridge.cpp src/shell/core_host.cpp src/shell/render_host.cpp src/shell/undo_records.cpp)
     target_include_directories(agent_viewport_probe PRIVATE include third_party "${MAXSDK_PATH}/include")
     target_compile_definitions(agent_viewport_probe PRIVATE NOMINMAX _UNICODE UNICODE MAX_SDK_VERSION=${MAX_VERSION} MAX_SILENCE_DEPRECATED_MATRIX_BOOL_CTOR)

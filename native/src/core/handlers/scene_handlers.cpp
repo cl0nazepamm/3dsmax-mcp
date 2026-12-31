@@ -1,7 +1,6 @@
 #include "mcp_bridge/native_handlers.h"
 #include "mcp_bridge/handler_helpers.h"
 #include "mcp_bridge/core_bridge.h"
-#include "mcp_bridge/scene_report.h"
 #include <map>
 #include <set>
 
@@ -415,27 +414,5 @@ std::string NativeHandlers::GetHierarchy(const std::string& params, MCPBridgeGUP
         }
 
         return BuildHierarchy(node, t, 0, 10).dump();
-    });
-}
-
-// ═════════════════════════════════════════════════════════════════
-// native:scene_delta — what changed since an edit count
-// ═════════════════════════════════════════════════════════════════
-
-std::string NativeHandlers::SceneDelta(const std::string& params, MCPBridgeGUP* gup) {
-    return gup->GetExecutor().ExecuteSync([&params]() -> std::string {
-        const json p = params.empty() ? json::object() : json::parse(params);
-        const auto since = p.value("unchanged_since", 0ULL);
-        const auto limit = p.value("limit", static_cast<size_t>(100));
-
-        const unsigned long long seq = McpHost::SceneChanges::Seq();
-        json result = {{"sceneSeq", seq}};
-        if (since == 0 || p.value("capture", false)) {
-            result["next"] = "Ask with unchanged_since=" + std::to_string(seq) + " later for what changed from here on.";
-            return result.dump();
-        }
-        result["since"] = since;
-        result.update(p.value("nodes", false) ? SceneReport::Nodes(since) : SceneReport::Groups(since, limit));
-        return result.dump();
     });
 }

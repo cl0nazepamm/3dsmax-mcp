@@ -2,7 +2,7 @@
 
 3ds Max for agents, bound from the SDK: the scene's nodes, parameters, modifiers, materials and animation, and modeling, viewport, file and plugin work on them. Lights, cameras and renders are mx.render_setup, the same on every renderer.
 
-Build `v2_2_0`, 3ds Max SDK 2027.
+Build `v2_2_1`, 3ds Max SDK 2027.
 
 ## Collections
 
@@ -177,10 +177,6 @@ Capture each top-level hierarchy of the selection (or of nodes) alone, framed in
 
 Save an open frame buffer or editor window (vray_vfb, corona_vfb, fstorm_vfb, tyflow_editor) to a JPEG, or the primary monitor with desktop=True (only when the user asked: it shows other applications); crop=(x, y, w, h) in its pixels: capture_screen('vray_vfb').
 
-### `changes(since: _mx.Mark | int) -> list[_mx.Change]`
-
-What was edited since a Mark (or its scene_seq), one Change per node, the oldest node first: the net result, so a node that came and went is not listed. Objects that only moved along with their parent are not listed either. Asking again gives the same answer.
-
 ### `class_relationships(pattern: str | None = None, superclass: str | None = None) -> list[dict[str, str | dict[str, list[str]]]]`
 
 Classes whose parameters take nodes, materials, texmaps or other references: [{'class', 'superclass', 'accepts': {kind: [parameter names]}}], kind being node, material, texturemap, object or ref_target: class_relationships('*Scatter*', superclass='geometry').
@@ -225,10 +221,6 @@ Import a file (FBX, OBJ, USD, ...) with its importer's defaults, no dialogs, and
 
 Create a parametric quad loft (Editable Poly) through matched cross sections and return its node: loft_mesh('Rail', [[(0, 0, 0), ('w', 0, 0), ('w', 'd', 0)], [(0, 0, 'h'), ('w', 0, 'h'), ('w', 'd', 'h')]], {'w': 10, 'd': 4, 'h': 50}). Sections are lists of (x, y, z) points, the same count in corresponding order, in world space; coordinates are numbers or expressions over parameters (+ - * / % **, sin/cos in radians, sqrt, abs, min, max, pi). profile_closed wraps each section, close_path joins the last section to the first, caps adds end faces (closed profiles, open path), reverse flips the winding.
 
-### `mark() -> _mx.Mark`
-
-Mark this point in the scene's edits: m = mark(); later, also in another script, changes(m) says what was edited since, by anyone, and patch(ops, expected=m) refuses to run if anything was.
-
 ### `material_classes(pattern: str | None = None) -> list[str]`
 
 Material class names materials.new() takes: material_classes('*PBR*').
@@ -251,7 +243,7 @@ Merge a .max file's objects (all, or names) and return the new nodes. Name clash
 
 ### `native(type: str, **args) -> object`
 
-Run one of the bridge's handlers in-process: native('scene_delta', ...). Returns its reply as Python values.
+Run one of the bridge's handlers in-process: native('scene_snapshot', ...). Returns its reply as Python values.
 
 ### `osl(code: str, name: str = '', **params) -> _mx.Texmap`
 
@@ -265,9 +257,9 @@ Compile an OSL shader (a .osl path or a name in 3ds Max's OSL folder) in a tempo
 
 Scene summary: object, hidden, frozen and root counts, nodes per class, material and modifier counts, layers in use. class_counts, materials and modifiers are {name: count}. Keys: {'object_count', 'hidden_count', 'frozen_count', 'root_count', 'class_counts', 'materials', 'modifiers', 'layers'}.
 
-### `patch(ops: collections.abc.Sequence[dict], expected: _mx.Mark | int | None = None, dry_run: bool = False, label: str = 'MCP Scene Patch') -> dict`
+### `patch(ops: collections.abc.Sequence[dict], dry_run: bool = False, label: str = 'MCP Scene Patch') -> dict`
 
-Validate, then apply node edits as one undo step, all or nothing: patch([{'op': 'rename', 'target': n, 'name': 'Wall'}, {'op': 'transform', 'target': 'Box001', 'move': (0, 0, 10)}]). Ops: rename (name); transform (relative move, rotate in degrees, scale; coordinate_system 'world' or 'local'); set_flags (hidden, frozen, renderable, cast_shadows, receive_shadows); set_parent (parent: a node or None, keep_transform). expected=mark() taken earlier (or its scene_seq) refuses a scene changed since; dry_run=True validates only. A target or parent is a node as resolve() takes it. The report's status is preflight (a dry run), applied, noop, or partial when a transform controller ignored part of an edit (listed in ignored); operations holds one entry per operation, touched the nodes, scene_seq the edit count before and after. Keys: {'dry_run', 'status', 'scene_seq', 'counts', 'operations', 'transaction', 'touched', 'warnings'?, 'ignored'?, 'undo_label'?}.
+Validate, then apply node edits as one undo step, all or nothing: patch([{'op': 'rename', 'target': n, 'name': 'Wall'}, {'op': 'transform', 'target': 'Box001', 'move': (0, 0, 10)}]). Ops: rename (name); transform (relative move, rotate in degrees, scale; coordinate_system 'world' or 'local'); set_flags (hidden, frozen, renderable, cast_shadows, receive_shadows); set_parent (parent: a node or None, keep_transform). dry_run=True validates only. A target or parent is a node as resolve() takes it. The report's status is preflight (a dry run), applied, noop, or partial when a transform controller ignored part of an edit (listed in ignored); operations holds one entry per operation, touched the nodes. Keys: {'dry_run', 'status', 'counts', 'operations', 'transaction', 'touched', 'warnings'?, 'ignored'?, 'undo_label'?}.
 
 ### `plugin_patch(edits: collections.abc.Iterable[tuple[dict, dict]], all_instances: bool = False) -> dict`
 
@@ -317,9 +309,9 @@ The open scene: its file (None while untitled), whether it has unsaved changes, 
 
 How the scene combines classes: classes, modifier stacks and material, modifier and texmap pairings, by 3ds Max's display names. Every entry but total_nodes is {pattern: count}, most common first. Keys: {'total_nodes', 'geometry_classes', 'material_classes', 'modifier_classes', 'texmap_classes', 'modifier_stacks', 'material_on_geometry', 'modifier_on_geometry', 'texmap_in_material'}.
 
-### `scene_qa(checks: str | collections.abc.Sequence[str] | None = None, nodes: _mx.Node | str | collections.abc.Sequence[_mx.Node | str] | None = None, fix: str | collections.abc.Sequence[str] | None = None, dry_run: bool = False, expected: _mx.Mark | int | None = None, far_from_origin: float | None = None) -> dict`
+### `scene_qa(checks: str | collections.abc.Sequence[str] | None = None, nodes: _mx.Node | str | collections.abc.Sequence[_mx.Node | str] | None = None, fix: str | collections.abc.Sequence[str] | None = None, dry_run: bool = False, far_from_origin: float | None = None) -> dict`
 
-Scan scene hygiene (names, transforms, hierarchy, groups, timeline; no mesh checks) or repair it: scene_qa(fix=['name_collisions', 'empty_names']). checks and fix take one name or a list; nodes= limits the scope; expected= guards a fix as in patch(). A scan reports summary and issues [{'code', 'severity', 'message', 'node'?, 'details'?}]; a fix reports the scan before and what it planned (dry_run=True) or applied, with the scan after. Keys: {'action', 'mesh_checks_included', 'scope'?, 'scene_seq'?, 'scanned_nodes'?, 'checks'?, 'summary'?, 'issues'?, 'truncated'?, 'timeline'?, 'dry_run'?, 'scene_seq_before'?, 'scene_seq_after'?, 'fixes'?, 'before'?, 'planned'?, 'applied_count'?, 'applied'?, 'after'?, 'status'?, 'warnings'?}.
+Scan scene hygiene (names, transforms, hierarchy, groups, timeline; no mesh checks) or repair it: scene_qa(fix=['name_collisions', 'empty_names']). checks and fix take one name or a list; nodes= limits the scope. A scan reports summary and issues [{'code', 'severity', 'message', 'node'?, 'details'?}]; a fix reports the scan before and what it planned (dry_run=True) or applied, with the scan after. Keys: {'action', 'mesh_checks_included', 'scope'?, 'scanned_nodes'?, 'checks'?, 'summary'?, 'issues'?, 'truncated'?, 'timeline'?, 'dry_run'?, 'fixes'?, 'before'?, 'planned'?, 'applied_count'?, 'applied'?, 'after'?, 'status'?, 'warnings'?}.
 
 ### `search_max_files(folder: str | os.PathLike, pattern: str = '*', recursive: bool = True) -> list[dict[str, str | int | list[str]]]`
 
@@ -436,15 +428,6 @@ A saved image: open(capture.path) or os.fspath(capture); width, height, and what
 - `.source` (str): What it shows: 'agent', 'active', or the capture_screen target.
 - `.views` (list[str | _mx.Point3]): The tiles' views in order: names or (x, y, z) directions; [] for one plain view.
 - `.width` (int): Image width in pixels.
-
-### Change
-
-What happened to one node since a mark(): node, name, what (['transform', 'material'], ['added'], ...).
-
-- `.details` (dict[str, int | str] | None): None for a node's change. An edit no node reports has a dict: 'plugin_patch' created and properties (counts), 'assign_renderer' renderer.
-- `.name` (str): The node's name now, a deleted node's last one; '' when 3ds Max has dropped it, or without a node.
-- `.node` (_mx.Node | None): The node, or None for an edit no node reports; a deleted node's raises NotFound when used.
-- `.what` (list[str]): Its changes: 'added' or 'deleted' alone, or any of 'name', 'transform', 'geometry', 'modifiers', 'material', 'parent', 'layer', 'group', 'visibility', 'froze...
 
 ### ClassInfo
 
@@ -606,12 +589,6 @@ A macroscript: name, category, tooltip, text, file, run().
 - `.run() -> object`: Run it, like macros.run; returns its result.
 - `.text` (str): Button text.
 - `.tooltip` (str): Tooltip text.
-
-### Mark
-
-A point in the scene's edits, from mark(): give it to changes() or as expected=.
-
-- `.scene_seq` (int): The scene's edit count, a number to keep or pass on. A selection does not move it, nor does the time slider.
 
 ### Material
 
@@ -949,5 +926,5 @@ A viewport, resolved on every call: the user's active view, or the AGENT VIEWPOR
 
 ## Values
 
-- `BUILD` = 'v2_2_0'
+- `BUILD` = 'v2_2_1'
 - `MAX_VERSION` = 2027

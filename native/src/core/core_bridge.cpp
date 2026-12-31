@@ -88,55 +88,20 @@ std::string RunOnMainThread(const std::function<std::string()>& work) {
     return HostExecutor().ExecuteSync(work);
 }
 
-// ── SceneChanges ─────────────────────────────────────────────────
-namespace SceneChanges {
+// ── SceneEpoch ───────────────────────────────────────────────────
+namespace SceneEpoch {
 
-unsigned long long Seq() {
-    unsigned long long seq = 0;
-    RunOnMainThread([&]() -> std::string {
-        const McpHostApi& host = Host();
-        std::string error;
-        Check(host.sceneChangesSeq(host.ctx, &seq, McpStringSink(error)), error);
-        return {};
-    });
-    return seq;
-}
-
-void Note(const std::string& type, const nlohmann::json& details) {
-    RunOnMainThread([&]() -> std::string {
-        const McpHostApi& host = Host();
-        const std::string text = details.dump();
-        std::string error;
-        Check(host.sceneChangesNote(host.ctx, type.data(), type.size(), text.data(), text.size(),
-                                    McpStringSink(error)), error);
-        return {};
-    });
-}
-
-nlohmann::json Since(unsigned long long since) {
-    return nlohmann::json::parse(RunOnMainThread([&]() -> std::string {
-        const McpHostApi& host = Host();
-        std::string out, error;
-        Check(host.sceneChangesSince(host.ctx, since, McpStringSink(out), McpStringSink(error)), error);
-        return out;
-    }));
-}
-
-void Reset() {
-    RunOnMainThread([]() -> std::string {
-        const McpHostApi& host = Host();
-        std::string error;
-        Check(host.sceneChangesReset(host.ctx, McpStringSink(error)), error);
-        return {};
-    });
-}
-
-unsigned long long Epoch() {
+unsigned long long Current() {
     const McpHostApi& host = Host();
-    return host.sceneChangesEpoch(host.ctx);
+    return host.sceneEpoch(host.ctx);
 }
 
-}  // namespace SceneChanges
+void Replaced() {
+    const McpHostApi& host = Host();
+    host.sceneReplaced(host.ctx);
+}
+
+}  // namespace SceneEpoch
 
 // ── DialogWatch ──────────────────────────────────────────────────
 namespace DialogWatch {

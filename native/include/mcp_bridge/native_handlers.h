@@ -18,7 +18,6 @@ namespace NativeHandlers {
     std::string FindClassInstances(const std::string& params, MCPBridgeGUP* gup);
     std::string GetHierarchy(const std::string& params, MCPBridgeGUP* gup);
     std::string ResolveNodeRefs(const std::string& params, MCPBridgeGUP* gup);
-    std::string SceneDelta(const std::string& params, MCPBridgeGUP* gup);
 
     // Preflighted multi-node mutations in one strict native undo hold.
     std::string ScenePatch(const std::string& params, MCPBridgeGUP* gup);

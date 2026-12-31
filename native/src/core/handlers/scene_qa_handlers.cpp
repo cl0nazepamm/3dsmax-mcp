@@ -224,8 +224,7 @@ json ScanSceneGraph(
     const std::set<std::string>& checks,
     size_t maxIssues,
     double transformEpsilon,
-    double farOriginThreshold,
-    unsigned long long sceneSeq) {
+    double farOriginThreshold) {
     Interface* ip = GetCOREInterface();
     const TimeValue time = ip->GetTime();
     IssueCollector collector(maxIssues);
@@ -427,7 +426,6 @@ json ScanSceneGraph(
     json checkList = json::array();
     for (const std::string& check : checks) checkList.push_back(check);
     json out = {
-        {"scene_seq", sceneSeq},
         {"scanned_nodes", nodes.size()},
         {"checks", checkList},
         {"mesh_checks_included", false},
@@ -573,25 +571,9 @@ std::string SceneQAImpl(const std::string& params, bool allowMutation) {
         checks.insert(fixes.begin(), fixes.end());
     }
 
-    const unsigned long long seqBefore = McpHost::SceneChanges::Seq();
-    auto expectedIt = payload.find("expected_scene_seq");
-    if (requestedFix && !dryRun && expectedIt != payload.end() && !expectedIt->is_null()) {
-        const unsigned long long expected = expectedIt->get<unsigned long long>();
-        if (expected != seqBefore) {
-            throw std::runtime_error(StructuredErrorPayload(
-                "SCENE_CONFLICT",
-                "Scene changed after the caller's QA baseline.",
-                {
-                    {"expected_scene_seq", expected},
-                    {"current_scene_seq", seqBefore},
-                    {"suggested_tools", json::array({"scene_qa"})},
-                }));
-        }
-    }
-
     const std::vector<INode*> nodes = ResolveScope(payload);
     json before = ScanSceneGraph(
-        nodes, checks, maxIssues, transformEpsilon, farOriginThreshold, seqBefore);
+        nodes, checks, maxIssues, transformEpsilon, farOriginThreshold);
     before["scope"] = payload.value("scope", "scene");
     before["action"] = "scan";
 
@@ -603,8 +585,6 @@ std::string SceneQAImpl(const std::string& params, bool allowMutation) {
         return json({
             {"action", "fix"},
             {"dry_run", true},
-            {"scene_seq_before", seqBefore},
-            {"scene_seq_after", seqBefore},
             {"fixes", fixList},
             {"before", before},
             {"planned", PlannedRepairs(nodes, fixes)},
@@ -613,17 +593,14 @@ std::string SceneQAImpl(const std::string& params, bool allowMutation) {
     }
 
     json applied = ApplyRepairs(nodes, fixes);
-    const unsigned long long seqAfter = McpHost::SceneChanges::Seq();
     json after = ScanSceneGraph(
-        nodes, checks, maxIssues, transformEpsilon, farOriginThreshold, seqAfter);
+        nodes, checks, maxIssues, transformEpsilon, farOriginThreshold);
     after["scope"] = payload.value("scope", "scene");
     after["action"] = "scan";
 
     json result = {
         {"action", "fix"},
         {"dry_run", false},
-        {"scene_seq_before", seqBefore},
-        {"scene_seq_after", seqAfter},
         {"fixes", fixList},
         {"applied_count", applied.size()},
         {"applied", applied},

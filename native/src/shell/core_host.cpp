@@ -5,7 +5,7 @@
 #include "mcp_bridge/host_api.h"
 #include "mcp_bridge/main_thread_executor.h"
 #include "mcp_bridge/dialog_watch.h"
-#include "mcp_bridge/scene_changes.h"
+#include "mcp_bridge/scene_epoch.h"
 #include "mcp_bridge/gdiplus_runtime.h"
 #include "mcp_bridge/agent_viewport.h"
 #include "mcp_bridge/render_host.h"
@@ -91,25 +91,10 @@ int DialogControl(void*, const char* command, size_t commandLen, McpSink out, Mc
     return Guarded(error, [&] { McpWrite(out, DialogWatch::Control(std::string(command, commandLen))); });
 }
 
-// SceneChanges
-int SceneChangesSeq(void*, unsigned long long* seq, McpSink error) {
-    return Guarded(error, [&] { *seq = SceneChanges::Seq(); });
-}
+// SceneEpoch
+unsigned long long SceneEpochCurrent(void*) { return SceneEpoch::Current(); }
 
-int SceneChangesNote(void*, const char* type, size_t typeLen, const char* details, size_t detailsLen,
-                     McpSink error) {
-    return Guarded(error, [&] { SceneChanges::Note(std::string(type, typeLen), ParseArgument(details, detailsLen)); });
-}
-
-int SceneChangesSince(void*, unsigned long long since, McpSink out, McpSink error) {
-    return Guarded(error, [&] { McpWrite(out, SceneChanges::Since(since).dump()); });
-}
-
-int SceneChangesReset(void*, McpSink error) {
-    return Guarded(error, [] { SceneChanges::Reset(); });
-}
-
-unsigned long long SceneChangesEpoch(void*) { return SceneChanges::Epoch(); }
+void SceneReplaced(void*) { SceneEpoch::Replaced(); }
 
 // GdiPlusRuntime
 int GdiplusEnsureStarted(void*, int* started, McpSink error) {
@@ -239,11 +224,8 @@ const McpHostApi* HostApi(MainThreadExecutor* executor) {
         table.throwIfDialogDismissed = &ThrowIfDialogDismissed;
         table.openDialogs = &OpenDialogs;
         table.dialogControl = &DialogControl;
-        table.sceneChangesSeq = &SceneChangesSeq;
-        table.sceneChangesNote = &SceneChangesNote;
-        table.sceneChangesSince = &SceneChangesSince;
-        table.sceneChangesReset = &SceneChangesReset;
-        table.sceneChangesEpoch = &SceneChangesEpoch;
+        table.sceneEpoch = &SceneEpochCurrent;
+        table.sceneReplaced = &SceneReplaced;
         table.gdiplusEnsureStarted = &GdiplusEnsureStarted;
         table.agentViewportIsOwned = &AgentViewportIsOwned;
         table.agentViewportIsRequested = &AgentViewportIsRequested;

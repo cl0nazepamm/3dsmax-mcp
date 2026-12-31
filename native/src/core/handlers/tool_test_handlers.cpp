@@ -298,7 +298,7 @@ static bool LoadRestorePoint(const SceneRestorePoint& point) {
 
     if (loaded) SetSaveRequiredFlag(point.needSave, point.needAutoBackup);
 
-    McpHost::SceneChanges::Reset();
+    McpHost::SceneEpoch::Replaced();
 
     DeleteFileW(point.path.c_str());
 

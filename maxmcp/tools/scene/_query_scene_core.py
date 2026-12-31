@@ -12,7 +12,7 @@ from ._scene_reads import (
 )
 from ...core.max_client import MaxClient
 
-VALID_ACTIONS = frozenset({"overview", "filter", "class", "property", "selection", "delta"})
+VALID_ACTIONS = frozenset({"overview", "filter", "class", "property", "selection"})
 
 
 def normalize_action(action: str) -> str:
@@ -23,7 +23,7 @@ def dispatch_query_scene(client: MaxClient, action: str, **params: object) -> st
     act = normalize_action(action)
     if act not in VALID_ACTIONS:
         return json.dumps({
-            "error": f"Unknown action: {action}. Use overview, filter, class, property, selection, or delta.",
+            "error": f"Unknown action: {action}. Use overview, filter, class, property, or selection.",
         })
 
     if act == "overview":
@@ -53,17 +53,10 @@ def dispatch_query_scene(client: MaxClient, action: str, **params: object) -> st
             property_value=str(params.get("property_value", "") or ""),
             class_filter=str(params.get("class_filter", "") or ""),
         )
-    if act == "selection":
-        return run_selection(
-            client,
-            detail=str(params.get("detail", "full") or "full"),
-            max_items=int(params.get("max_items", 50)),
-        )
-    return run_delta(
+    return run_selection(
         client,
-        capture=bool(params.get("capture", False)),
-        unchanged_since=int(params.get("unchanged_since", 0) or 0),
-        limit=int(params.get("limit", 100)),
+        detail=str(params.get("detail", "full") or "full"),
+        max_items=int(params.get("max_items", 50)),
     )
 
 
@@ -157,26 +150,6 @@ def run_selection(client: MaxClient, detail: str = "full", max_items: int = 50) 
             pass
 
     response = client.send_command(_selection_full_maxscript(max_items))
-    return response.get("result", "{}")
-
-
-def run_delta(client: MaxClient, capture: bool = False, unchanged_since: int = 0, limit: int = 100) -> str:
-    if not client.native_available:
-        raise RuntimeError("query_scene(action='delta') requires the native 3ds Max bridge.")
-    if unchanged_since < 0:
-        raise ValueError("unchanged_since must be non-negative")
-    if limit < 1:
-        raise ValueError("limit must be at least 1")
-    payload: dict[str, object] = {}
-    if capture:
-        payload["capture"] = True
-    if unchanged_since > 0:
-        payload["unchanged_since"] = unchanged_since
-        payload["limit"] = limit
-    response = client.send_command(
-        json.dumps(payload) if payload else "",
-        cmd_type="native:scene_delta",
-    )
     return response.get("result", "{}")
 
 

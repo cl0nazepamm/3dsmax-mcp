@@ -211,7 +211,7 @@ void BindNative(nb::module_& m) {
         const std::string full = type == "maxscript" || type.rfind("native:", 0) == 0 ? type : "native:" + type;
         return ToPython(NativeJson(full, FromPython(args)));
     }, "type"_a, "args"_a,
-       "Run one of the bridge's handlers in-process: native('scene_delta', ...). Returns its reply as Python values.");
+       "Run one of the bridge's handlers in-process: native('scene_snapshot', ...). Returns its reply as Python values.");
     m.def("maxscript", [](const std::string& code) {
         const json result = NativeJson("maxscript", {{"code", code}});
         return (result.is_string)() ? nb::str(result.get<std::string>().c_str()) : nb::str(result.dump().c_str());

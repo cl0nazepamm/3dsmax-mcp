@@ -218,32 +218,6 @@
    }
   }
  },
- "Change": {
-  "bases": [],
-  "doc": "What happened to one node since a mark(): node, name, what (['transform', 'material'], ['added'], ...).",
-  "members": {
-   "details": {
-    "doc": "None for a node's change. An edit no node reports has a dict: 'plugin_patch' created and properties (counts), 'assign_renderer' renderer.",
-    "settable": false,
-    "type": "dict[str, int | str] | None"
-   },
-   "name": {
-    "doc": "The node's name now, a deleted node's last one; '' when 3ds Max has dropped it, or without a node.",
-    "settable": false,
-    "type": "str"
-   },
-   "node": {
-    "doc": "The node, or None for an edit no node reports; a deleted node's raises NotFound when used.",
-    "settable": false,
-    "type": "_mx.Node | None"
-   },
-   "what": {
-    "doc": "Its changes: 'added' or 'deleted' alone, or any of 'name', 'transform', 'geometry', 'modifiers', 'material', 'parent', 'layer', 'group', 'visibility', 'frozen', 'properties'.",
-    "settable": false,
-    "type": "list[str]"
-   }
-  }
- },
  "ClassInfo": {
   "bases": [],
   "doc": "A plugin class: name, kind, plugin, describe(), interfaces, schema(), nodes.",
@@ -832,17 +806,6 @@
    "__iter__": "__iter__(self) -> collections.abc.Iterator",
    "__len__": "__len__(self) -> int",
    "get": "get(self, key: str | tuple[str, str]) -> _mx.Macro | None\n\nThe item [key] gives, or None when there is none; a key several items share is still Ambiguous."
-  }
- },
- "Mark": {
-  "bases": [],
-  "doc": "A point in the scene's edits, from mark(): give it to changes() or as expected=.",
-  "members": {
-   "scene_seq": {
-    "doc": "The scene's edit count, a number to keep or pass on. A selection does not move it, nor does the time slider.",
-    "settable": false,
-    "type": "int"
-   }
   }
  },
  "Material": {
@@ -1867,7 +1830,6 @@
  "capabilities": "capabilities() -> dict\n\nWhat this 3ds Max has: its version, the renderer in use and those installed, which known plugins are installed (plugins: forest_pack, forest_lite, tyflow, railclone, phoenix_fd, as bools) and class counts. Keys: {'max_version', 'renderer', 'renderers', 'plugins', 'material_classes', 'geometry_classes', 'modifier_classes'}.",
  "capture_isolated": "capture_isolated(nodes: _mx.Node | str | collections.abc.Sequence[_mx.Node | str] | None = None) -> list[_mx.Capture]\n\nCapture each top-level hierarchy of the selection (or of nodes) alone, framed in the active view; instances share one image, and visibility and selection come back.",
  "capture_screen": "capture_screen(target: str = 'screen', crop: tuple[int, int, int, int] | None = None, max_width: int = 1600, max_height: int = 0, desktop: bool = False) -> _mx.Capture\n\nSave an open frame buffer or editor window (vray_vfb, corona_vfb, fstorm_vfb, tyflow_editor) to a JPEG, or the primary monitor with desktop=True (only when the user asked: it shows other applications); crop=(x, y, w, h) in its pixels: capture_screen('vray_vfb').",
- "changes": "changes(since: _mx.Mark | int) -> list[_mx.Change]\n\nWhat was edited since a Mark (or its scene_seq), one Change per node, the oldest node first: the net result, so a node that came and went is not listed. Objects that only moved along with their parent are not listed either. Asking again gives the same answer.",
  "class_relationships": "class_relationships(pattern: str | None = None, superclass: str | None = None) -> list[dict[str, str | dict[str, list[str]]]]\n\nClasses whose parameters take nodes, materials, texmaps or other references: [{'class', 'superclass', 'accepts': {kind: [parameter names]}}], kind being node, material, texturemap, object or ref_target: class_relationships('*Scatter*', superclass='geometry').",
  "classes": {
   "collection": "Classes"
@@ -1897,7 +1859,6 @@
  "macros": {
   "collection": "Macros"
  },
- "mark": "mark() -> _mx.Mark\n\nMark this point in the scene's edits: m = mark(); later, also in another script, changes(m) says what was edited since, by anyone, and patch(ops, expected=m) refuses to run if anything was.",
  "material_classes": "material_classes(pattern: str | None = None) -> list[str]\n\nMaterial class names materials.new() takes: material_classes('*PBR*').",
  "material_library": "material_library() -> list[_mx.Material | _mx.Texmap]\n\nThe current material library (currentMaterialLibrary): Materials and Texmaps.",
  "materials": {
@@ -1906,14 +1867,14 @@
  "maxscript": "maxscript(code: str) -> str\n\nEvaluate MAXScript; returns the result as text.",
  "medit_materials": "medit_materials() -> list[_mx.Material | _mx.Texmap | None]\n\nThe 24 Compact Material Editor slots (meditMaterials), None where empty.",
  "merge": "merge(path: str | os.PathLike, names: str | collections.abc.Sequence[str] | None = None, duplicates: str = 'rename', materials: str = 'rename') -> list[_mx.Node]\n\nMerge a .max file's objects (all, or names) and return the new nodes. Name clashes: duplicates='rename', 'skip', 'merge' (keep both) or 'delete_old'; materials='rename', 'scene' or 'merged'.",
- "native": "native(type: str, **args) -> object\n\nRun one of the bridge's handlers in-process: native('scene_delta', ...). Returns its reply as Python values.",
+ "native": "native(type: str, **args) -> object\n\nRun one of the bridge's handlers in-process: native('scene_snapshot', ...). Returns its reply as Python values.",
  "nodes": {
   "collection": "Nodes"
  },
  "osl": "osl(code: str, name: str = '', **params) -> _mx.Texmap\n\nCompile OSL code into an OSLMap and set its shader parameters; name defaults to the shader's.",
  "osl_info": "osl_info(shader: str) -> dict\n\nCompile an OSL shader (a .osl path or a name in 3ds Max's OSL folder) in a temporary map: params as describe() lines and outputs as (name, type). Keys: {'shader', 'path', 'params', 'outputs'}.",
  "overview": "overview() -> dict\n\nScene summary: object, hidden, frozen and root counts, nodes per class, material and modifier counts, layers in use. class_counts, materials and modifiers are {name: count}. Keys: {'object_count', 'hidden_count', 'frozen_count', 'root_count', 'class_counts', 'materials', 'modifiers', 'layers'}.",
- "patch": "patch(ops: collections.abc.Sequence[dict], expected: _mx.Mark | int | None = None, dry_run: bool = False, label: str = 'MCP Scene Patch') -> dict\n\nValidate, then apply node edits as one undo step, all or nothing: patch([{'op': 'rename', 'target': n, 'name': 'Wall'}, {'op': 'transform', 'target': 'Box001', 'move': (0, 0, 10)}]). Ops: rename (name); transform (relative move, rotate in degrees, scale; coordinate_system 'world' or 'local'); set_flags (hidden, frozen, renderable, cast_shadows, receive_shadows); set_parent (parent: a node or None, keep_transform). expected=mark() taken earlier (or its scene_seq) refuses a scene changed since; dry_run=True validates only. A target or parent is a node as resolve() takes it. The report's status is preflight (a dry run), applied, noop, or partial when a transform controller ignored part of an edit (listed in ignored); operations holds one entry per operation, touched the nodes, scene_seq the edit count before and after. Keys: {'dry_run', 'status', 'scene_seq', 'counts', 'operations', 'transaction', 'touched', 'warnings'?, 'ignored'?, 'undo_label'?}.",
+ "patch": "patch(ops: collections.abc.Sequence[dict], dry_run: bool = False, label: str = 'MCP Scene Patch') -> dict\n\nValidate, then apply node edits as one undo step, all or nothing: patch([{'op': 'rename', 'target': n, 'name': 'Wall'}, {'op': 'transform', 'target': 'Box001', 'move': (0, 0, 10)}]). Ops: rename (name); transform (relative move, rotate in degrees, scale; coordinate_system 'world' or 'local'); set_flags (hidden, frozen, renderable, cast_shadows, receive_shadows); set_parent (parent: a node or None, keep_transform). dry_run=True validates only. A target or parent is a node as resolve() takes it. The report's status is preflight (a dry run), applied, noop, or partial when a transform controller ignored part of an edit (listed in ignored); operations holds one entry per operation, touched the nodes. Keys: {'dry_run', 'status', 'counts', 'operations', 'transaction', 'touched', 'warnings'?, 'ignored'?, 'undo_label'?}.",
  "plugin_patch": "plugin_patch(edits: collections.abc.Iterable[tuple[dict, dict]], all_instances: bool = False) -> dict\n\nPatch several objects in one guarded undo step: plugin_patch([(s1, {'multiplier': 2}), (s2, {'size': 5})]). properties lists {'owner', 'name', 'before', 'value'} per edit. Keys: {'status', 'verification', 'transaction', 'properties'}.",
  "plugins": {
   "collection": "Plugins"
@@ -1932,7 +1893,7 @@
  "scene_file": "scene_file() -> str | None\n\nPath of the open .max file, or None while the scene is untitled.",
  "scene_info": "scene_info() -> dict\n\nThe open scene: its file (None while untitled), whether it has unsaved changes, its object count and the faces of the evaluated meshes, triangulated. Keys: {'file', 'unsaved', 'objects', 'faces'}.",
  "scene_patterns": "scene_patterns() -> dict\n\nHow the scene combines classes: classes, modifier stacks and material, modifier and texmap pairings, by 3ds Max's display names. Every entry but total_nodes is {pattern: count}, most common first. Keys: {'total_nodes', 'geometry_classes', 'material_classes', 'modifier_classes', 'texmap_classes', 'modifier_stacks', 'material_on_geometry', 'modifier_on_geometry', 'texmap_in_material'}.",
- "scene_qa": "scene_qa(checks: str | collections.abc.Sequence[str] | None = None, nodes: _mx.Node | str | collections.abc.Sequence[_mx.Node | str] | None = None, fix: str | collections.abc.Sequence[str] | None = None, dry_run: bool = False, expected: _mx.Mark | int | None = None, far_from_origin: float | None = None) -> dict\n\nScan scene hygiene (names, transforms, hierarchy, groups, timeline; no mesh checks) or repair it: scene_qa(fix=['name_collisions', 'empty_names']). checks and fix take one name or a list; nodes= limits the scope; expected= guards a fix as in patch(). A scan reports summary and issues [{'code', 'severity', 'message', 'node'?, 'details'?}]; a fix reports the scan before and what it planned (dry_run=True) or applied, with the scan after. Keys: {'action', 'mesh_checks_included', 'scope'?, 'scene_seq'?, 'scanned_nodes'?, 'checks'?, 'summary'?, 'issues'?, 'truncated'?, 'timeline'?, 'dry_run'?, 'scene_seq_before'?, 'scene_seq_after'?, 'fixes'?, 'before'?, 'planned'?, 'applied_count'?, 'applied'?, 'after'?, 'status'?, 'warnings'?}.",
+ "scene_qa": "scene_qa(checks: str | collections.abc.Sequence[str] | None = None, nodes: _mx.Node | str | collections.abc.Sequence[_mx.Node | str] | None = None, fix: str | collections.abc.Sequence[str] | None = None, dry_run: bool = False, far_from_origin: float | None = None) -> dict\n\nScan scene hygiene (names, transforms, hierarchy, groups, timeline; no mesh checks) or repair it: scene_qa(fix=['name_collisions', 'empty_names']). checks and fix take one name or a list; nodes= limits the scope. A scan reports summary and issues [{'code', 'severity', 'message', 'node'?, 'details'?}]; a fix reports the scan before and what it planned (dry_run=True) or applied, with the scan after. Keys: {'action', 'mesh_checks_included', 'scope'?, 'scanned_nodes'?, 'checks'?, 'summary'?, 'issues'?, 'truncated'?, 'timeline'?, 'dry_run'?, 'fixes'?, 'before'?, 'planned'?, 'applied_count'?, 'applied'?, 'after'?, 'status'?, 'warnings'?}.",
  "search_max_files": "search_max_files(folder: str | os.PathLike, pattern: str = '*', recursive: bool = True) -> list[dict[str, str | int | list[str]]]\n\nThe .max files under folder with objects named like pattern: [{'path', 'objects', 'names'}], objects being the file's object count and names the ones that match: search_max_files('D:/lib', 'chair*'); then merge(hit['path'], hit['names']).",
  "selection": {
   "collection": "Selection"

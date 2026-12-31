@@ -2,7 +2,7 @@
 // The shell/core boundary of mcp_bridge, core side (host_api.h is the reverse).
 //
 // SHELL (mcp_bridge.gup): plugin registration, named pipe, main-thread
-// executor, dialog monitor and its Qt reader, scene changes, GDI+ lifetime,
+// executor, dialog monitor and its Qt reader, scene epoch, GDI+ lifetime,
 // agent viewport, render_start's armed job, undo records and every callback
 // Max holds. CORE: command dispatch and the handlers. The shell reaches the
 // core only through McpCoreApi; the core reaches the shell only through
@@ -17,7 +17,7 @@
 #include <cstring>
 #include <string>
 
-// 3: releaseSession removed; scene changes need no per-session cursors.
+// 3: releaseSession removed; the core keeps nothing per session.
 constexpr int kMcpCoreApiVersion = 3;
 
 // Receives UTF-8 bytes. write may run several times; the receiver appends and

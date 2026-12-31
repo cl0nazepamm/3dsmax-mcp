@@ -471,8 +471,6 @@ std::string CommandDispatcher::Dispatch(
             result = NativeHandlers::FindClassInstances(command, gup);
         } else if (cmd_type == "native:get_hierarchy") {
             result = NativeHandlers::GetHierarchy(command, gup);
-        } else if (cmd_type == "native:scene_delta") {
-            result = NativeHandlers::SceneDelta(command, gup);
         } else if (cmd_type == "native:resolve_node_refs") {
             result = NativeHandlers::ResolveNodeRefs(command, gup);
         } else if (cmd_type == "native:scene_patch") {

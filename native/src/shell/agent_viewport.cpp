@@ -1,7 +1,6 @@
 #include "mcp_bridge/agent_viewport.h"
 #include "mcp_bridge/handler_helpers.h"
 #include "mcp_bridge/spatial_snapshot.h"
-#include "mcp_bridge/scene_changes.h"
 #include "mcp_bridge/dialog_watch.h"
 #include "mcp_bridge/main_thread_executor.h"
 #include <IViewPanel.h>
@@ -873,7 +872,7 @@ std::string Token(ViewExp& view, const RenderState* renderState=nullptr) {
     for(int r=0;r<4;++r) for(int c=0;c<3;++c) s << ':' << tm.GetRow(r)[c];
     s << ':' << view.GetFOV() << ':' << view.GetVPWorldWidth(orbitTarget)
       << ':' << view.getGW()->getWinSizeX() << ':' << view.getGW()->getWinSizeY();
-    s << ':' << GetCOREInterface()->GetTime() << ':' << SceneChanges::Seq();
+    s << ':' << GetCOREInterface()->GetTime();
     s << ':' << view.IsGridVisible();
     auto* settings=static_cast<MaxSDK::Graphics::IViewportViewSetting*>(view.GetInterface(IVIEWPORT_SETTINGS_INTERFACE_ID));
     if(settings) s << ':' << settings->GetViewportVisualStyle() << ':' << settings->GetShowEdgedFaces();
@@ -1240,7 +1239,7 @@ json Execute(const json& p) {
                 }
             }
             if(out.at("view_token")!=Token(Get()))
-                throw std::runtime_error("STALE_VIEW: view or scene changed during surface picking; capture again");
+                throw std::runtime_error("STALE_VIEW: view changed during surface picking; capture again");
             out["hit"]=hit ? json{{"handle",NodeHandle(hit)},{"name",WideToUtf8(hit->GetName())},
                 {"point",SpatialSnapshot::PointJson(hitPoint)},{"normal",SpatialSnapshot::PointJson(hitNormal)},{"distance",nearest},
                 {"surface",hitShape ? "viewport spline mesh; use draw_spline to inspect knots" :

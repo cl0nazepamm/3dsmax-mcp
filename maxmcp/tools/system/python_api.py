@@ -395,8 +395,8 @@ def run_python(code: str, timeout_s: float = 300, where: str = "auto", agent: st
       .dimensions work too.
     sdk, collections that work alike: sdk.nodes["Ball"], "Ball" in sdk.nodes, for n in sdk.nodes, sdk.nodes("Wall*",
       cls="Box"), sdk.nodes.new("Sphere", "Ball", pos=, radius=10); also .materials .texmaps .layers .selection .groups
-      .classes. with sdk.at(10): reads or keys at a frame, with sdk.animate(): keys what is set. sdk.mark() and
-      sdk.changes(mark) report what changed in the scene since. mx.help("sdk").
+      .classes. with sdk.at(10): reads or keys at a frame, with sdk.animate(): keys what is set.
+      mx.help("sdk").
     Parameters of any class or plugin, by name: mx.params(class_name="Bend", kind="modifier") lists them with ranges,
       choices and defaults; mx.params(node, "modifiers[Bend]") reads one's, and a dict third sets it. Colors are
       "#rrggbb" as on screen or 0-1 linear, choices their names, a map slot {"class": "Bitmaptexture",

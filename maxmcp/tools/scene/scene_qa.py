@@ -18,7 +18,6 @@ def scene_qa(
     names: Optional[StrList] = None,
     handles: Optional[IntList] = None,
     refs: Optional[DictList] = None,
-    expected_scene_seq: Optional[int] = None,
     dry_run: bool = False,
     max_issues: int = 1000,
     transform_epsilon: float = 1.0e-6,
@@ -30,8 +29,6 @@ def scene_qa(
     and animation range. No mesh, UV, normals, topology, skinning, or visual-quality
     judgement is performed. ``action=fix`` only applies explicitly deterministic
     repairs (currently ``name_collisions`` and ``empty_names``), inside one undo step.
-    Pass ``expected_scene_seq`` to reject an apply against persistently changed
-    scene state; selection-only interaction does not invalidate the token.
     """
     normalized_action = action.strip().lower()
     if normalized_action not in {"scan", "fix"}:
@@ -44,8 +41,6 @@ def scene_qa(
         raise ValueError("transform_epsilon must be greater than zero")
     if far_origin_threshold is not None and far_origin_threshold <= 0:
         raise ValueError("far_origin_threshold must be greater than zero")
-    if expected_scene_seq is not None and expected_scene_seq < 0:
-        raise ValueError("expected_scene_seq must be non-negative")
     if handles and any(handle <= 0 for handle in handles):
         raise ValueError("handles must contain positive integers")
     if scope == "targets" and not names and not handles and not refs:
@@ -70,8 +65,6 @@ def scene_qa(
         payload["handles"] = list(handles)
     if refs:
         payload["refs"] = list(refs)
-    if expected_scene_seq is not None:
-        payload["expected_scene_seq"] = expected_scene_seq
     if far_origin_threshold is not None:
         payload["far_origin_threshold"] = far_origin_threshold
 
