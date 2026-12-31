@@ -21,7 +21,7 @@ This is the unofficial 3ds Max MCP server and plugin. It offers extended 3ds Max
 
 ## Quick start
 
-1. Run `3dsmax-mcp-2.2.0-Setup.exe`, select your clients and install.
+1. Run `3dsmax-mcp-2.2.1-Setup.exe`, select your clients and install.
 2. Open 3ds Max and restart your AI client.
 
 The installer includes Python and it's dependencies.

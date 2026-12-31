@@ -83,7 +83,7 @@ class LogoWidget(QtWidgets.QWidget):
         p.end()
 
 
-_FALLBACK_VERSION = "2.2.0"
+_FALLBACK_VERSION = "2.2.1"
 
 
 def _read_version():
